@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local application state and credentials
+.env
+*.db
+Notes.md
+
+# JavaScript
+node_modules/
+dist/
+
+# Operating-system files
+.DS_Store
