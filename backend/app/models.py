@@ -22,6 +22,8 @@ class User(Base):
     department = Column(String(100), nullable=True)
     role_id = Column(Integer, ForeignKey("roles.id"), nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)
+    failed_login_attempts = Column(Integer, default=0, nullable=False)
+    locked_until = Column(DateTime, nullable=True)
 
     role = relationship("Role", back_populates="users")
 

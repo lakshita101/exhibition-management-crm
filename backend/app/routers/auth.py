@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta
+
 from fastapi import APIRouter, Depends, HTTPException, status, Request
 from sqlalchemy.orm import Session
 from app.database import get_db
@@ -8,6 +10,8 @@ router = APIRouter(prefix="/auth", tags=["Auth"])
 
 # Simple in-memory blacklist for demonstration
 BLACK_LISTED_TOKENS = set()
+MAX_CONSECUTIVE_LOGIN_FAILURES = 5
+ACCOUNT_LOCK_DURATION = timedelta(minutes=30)
 
 def log_attempt(db: Session, email: str, status_msg: str, ip: str):
     log = AuditLog(email=email, status=status_msg, ip_address=ip)
@@ -18,8 +22,31 @@ def log_attempt(db: Session, email: str, status_msg: str, ip: str):
 def login(request_data: schemas.LoginRequest, request: Request, db: Session = Depends(get_db)):
     client_ip = request.client.host
     user = db.query(User).filter(User.email == request_data.email).first()
+    now = datetime.utcnow()
+
+    if user and user.locked_until:
+        if user.locked_until > now:
+            log_attempt(db, request_data.email, "FAILED_ACCOUNT_LOCKED", client_ip)
+            raise HTTPException(
+                status_code=status.HTTP_423_LOCKED,
+                detail="Account locked after too many failed login attempts. Try again in 30 minutes."
+            )
+        user.failed_login_attempts = 0
+        user.locked_until = None
+        db.commit()
 
     if not user or not utils.verify_password(request_data.password, user.password_hash):
+        if user:
+            user.failed_login_attempts += 1
+            if user.failed_login_attempts >= MAX_CONSECUTIVE_LOGIN_FAILURES:
+                user.locked_until = now + ACCOUNT_LOCK_DURATION
+                db.commit()
+                log_attempt(db, request_data.email, "FAILED_ACCOUNT_LOCKED", client_ip)
+                raise HTTPException(
+                    status_code=status.HTTP_423_LOCKED,
+                    detail="Account locked after too many failed login attempts. Try again in 30 minutes."
+                )
+            db.commit()
         log_attempt(db, request_data.email, "FAILED_INVALID_CREDENTIALS", client_ip)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -29,6 +56,10 @@ def login(request_data: schemas.LoginRequest, request: Request, db: Session = De
     if not user.is_active:
         log_attempt(db, request_data.email, "FAILED_INACTIVE_ACCOUNT", client_ip)
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This account has been deactivated")
+
+    user.failed_login_attempts = 0
+    user.locked_until = None
+    db.commit()
 
     # Generate JWT tokens
     token_payload = {"sub": str(user.id), "role": user.role.name}
@@ -96,5 +127,7 @@ def reset_password(body: schemas.ResetPasswordRequest, db: Session = Depends(get
         raise HTTPException(status_code=404, detail="User not found")
 
     user.password_hash = utils.hash_password(body.new_password)
+    user.failed_login_attempts = 0
+    user.locked_until = None
     db.commit()
     return {"message": "Password successfully updated"}

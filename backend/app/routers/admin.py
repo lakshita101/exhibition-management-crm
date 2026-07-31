@@ -81,6 +81,8 @@ def set_account_status(user_id: int, payload: AccountStatusUpdate, current_user:
 def admin_reset_password(user_id: int, payload: AdminPasswordReset, db: Session = Depends(get_db)):
     user = get_user(db, user_id)
     user.password_hash = hash_password(payload.new_password)
+    user.failed_login_attempts = 0
+    user.locked_until = None
     db.commit()
 
 @router.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_role(["Admin"]))])

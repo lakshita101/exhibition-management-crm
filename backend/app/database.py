@@ -32,6 +32,10 @@ def apply_compatibility_migrations():
         return
 
     columns = {column["name"] for column in inspector.get_columns("users")}
-    if "is_active" not in columns:
-        with engine.begin() as connection:
+    with engine.begin() as connection:
+        if "is_active" not in columns:
             connection.execute(text("ALTER TABLE users ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT 1"))
+        if "failed_login_attempts" not in columns:
+            connection.execute(text("ALTER TABLE users ADD COLUMN failed_login_attempts INTEGER NOT NULL DEFAULT 0"))
+        if "locked_until" not in columns:
+            connection.execute(text("ALTER TABLE users ADD COLUMN locked_until DATETIME"))
