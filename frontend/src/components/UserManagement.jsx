@@ -3,7 +3,15 @@ import { KeyRound, Pencil, Plus, Power, Trash2, Users } from 'lucide-react';
 import axios from 'axios';
 
 const API_URL = 'http://localhost:8000/api/admin/users';
-const emptyForm = { name: '', email: '', password: '', department: '', role: 'User' };
+const emptyForm = { name: '', email: '', password: '', department: '', role: '' };   // ← CHANGED (role default was 'User', now empty)
+const ROLES_BY_DEPARTMENT = {
+  Admin: ['Administrator'],
+  Sales: ['Sales Manager', 'Sales Executive'],
+  Finance: ['Finance Team'],
+  Design: ['Design Team'],
+};
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;                                     // ← NEW
+const PASSWORD_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*(),.?":{}|<>]).{8,}$/;   // ← NEW
 
 export default function UserManagement() {
   const [users, setUsers] = useState([]);
@@ -11,6 +19,7 @@ export default function UserManagement() {
   const [editingId, setEditingId] = useState(null);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState({ email: '', password: '' });        // ← NEW
   const currentUserId = (() => {
     const savedUser = localStorage.getItem('user') || sessionStorage.getItem('user');
     return savedUser ? JSON.parse(savedUser).id : null;
@@ -31,16 +40,51 @@ export default function UserManagement() {
   }, []);
 
   const showResult = (text) => { setMessage(text); setError(''); };
-  const handleChange = (event) => setForm((current) => ({ ...current, [event.target.name]: event.target.value }));
+
+  const handleChange = (event) => {                                                  // ← CHANGED (added validation)
+    const { name, value } = event.target;
+    setForm((current) => ({
+      ...current,
+      [name]: value,
+      ...(name === 'department' ? { role: '' } : {}),
+    }));
+
+    if (name === 'email') {                                                           // ← NEW
+      setFieldErrors((current) => ({                                                  // ← NEW
+        ...current,                                                                   // ← NEW
+        email: value && !EMAIL_REGEX.test(value) ? 'Enter correct email format' : '', // ← NEW
+      }));                                                                            // ← NEW
+    }                                                                                 // ← NEW
+    if (name === 'password') {                                                        // ← NEW
+      setFieldErrors((current) => ({                                                  // ← NEW
+        ...current,                                                                   // ← NEW
+        password: value && !PASSWORD_REGEX.test(value)                                // ← NEW
+          ? 'Password needs 8+ characters, uppercase, lowercase, number & special character'  // ← NEW
+          : '',                                                                       // ← NEW
+      }));                                                                            // ← NEW
+    }                                                                                 // ← NEW
+  };
+
   const startEdit = (user) => {
     setEditingId(user.id);
     setForm({ name: user.name, email: user.email, password: '', department: user.department || '', role: user.role });
-    setMessage(''); setError('');
+    setMessage(''); setError(''); setFieldErrors({ email: '', password: '' });        // ← CHANGED (clear field errors too)
   };
-  const cancelEdit = () => { setEditingId(null); setForm(emptyForm); };
+  const cancelEdit = () => { setEditingId(null); setForm(emptyForm); setFieldErrors({ email: '', password: '' }); };  // ← CHANGED
 
   const submit = async (event) => {
     event.preventDefault();
+
+    const emailInvalid = !EMAIL_REGEX.test(form.email);                              // ← NEW
+    const passwordInvalid = !editingId && !PASSWORD_REGEX.test(form.password);        // ← NEW
+    if (emailInvalid || passwordInvalid) {                                            // ← NEW
+      setFieldErrors({                                                                // ← NEW
+        email: emailInvalid ? 'Enter correct email format' : '',                      // ← NEW
+        password: passwordInvalid ? 'Password needs 8+ characters, uppercase, lowercase, number & special character' : '',  // ← NEW
+      });                                                                             // ← NEW
+      return;                                                                         // ← NEW
+    }                                                                                 // ← NEW
+
     try {
       if (editingId) {
         const { password, ...changes } = form;
@@ -61,6 +105,10 @@ export default function UserManagement() {
   const resetPassword = async (user) => {
     const newPassword = window.prompt(`New password for ${user.email}:`);
     if (!newPassword) return;
+    if (!PASSWORD_REGEX.test(newPassword)) {                                          // ← NEW
+      setError('Password needs 8+ characters, uppercase, lowercase, number & special character');  // ← NEW
+      return;                                                                         // ← NEW
+    }                                                                                 // ← NEW
     try { await axios.post(`${API_URL}/${user.id}/reset-password`, { new_password: newPassword }, request()); showResult('Password reset successfully.'); }
     catch (err) { setError(err.response?.data?.detail || 'Unable to reset password.'); }
   };
@@ -81,7 +129,9 @@ export default function UserManagement() {
       <div style={styles.formHeading}><h2 style={styles.title}>{editingId ? 'Edit user' : 'Create user'}</h2>{editingId && <button type="button" onClick={cancelEdit} style={styles.cancel}>Cancel</button>}</div>
       <Field label="Full name" name="name" value={form.name} onChange={handleChange} required />
       <Field label="Email address" name="email" type="email" value={form.email} onChange={handleChange} required />
+      {fieldErrors.email && <p style={styles.fieldError}>{fieldErrors.email}</p>}     {/* ← NEW */}
       <Field label={editingId ? 'New password (optional)' : 'Temporary password'} name="password" type="password" value={form.password} onChange={handleChange} required={!editingId} />
+      {fieldErrors.password && <p style={styles.fieldError}>{fieldErrors.password}</p>}  {/* ← NEW */}
       <label style={styles.label}>Department
         <select name="department" value={form.department} onChange={handleChange} style={styles.input}>
           <option value="">Select a department</option>
@@ -91,7 +141,14 @@ export default function UserManagement() {
           <option value="Design">Design</option>
         </select>
       </label>
-      <label style={styles.label}>Role<select name="role" value={form.role} onChange={handleChange} style={styles.input}><option>Admin</option><option>Finance</option><option>User</option></select></label>
+      <label style={styles.label}>Role
+        <select name="role" value={form.role} onChange={handleChange} style={styles.input} disabled={!form.department}>
+          <option value="">{form.department ? 'Select a role' : 'Select department first'}</option>
+          {(ROLES_BY_DEPARTMENT[form.department] || []).map((r) => (
+            <option key={r} value={r}>{r}</option>
+          ))}
+        </select>
+      </label>
       <button style={styles.submit} type="submit"><Plus size={17} /> {editingId ? 'Save changes' : 'Create user'}</button>
     </form>
   </section>;
@@ -101,4 +158,5 @@ function Field({ label, ...props }) { return <label style={styles.label}>{label}
 
 const styles = {
   layout: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 310px', gap: 22 }, panel: { padding: 22, border: '1px solid #e5eaf1', borderRadius: 12, background: 'white' }, header: { display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'start', marginBottom: 20 }, title: { margin: 0, fontSize: 18, color: '#172033' }, muted: { margin: '5px 0 0', color: '#64748b', fontSize: 13 }, count: { display: 'flex', gap: 6, alignItems: 'center', color: '#475569', fontSize: 13, whiteSpace: 'nowrap' }, success: { padding: 10, borderRadius: 7, background: '#f0fdf4', color: '#166534', fontSize: 13 }, error: { padding: 10, borderRadius: 7, background: '#fef2f2', color: '#b91c1c', fontSize: 13 }, tableWrap: { overflowX: 'auto' }, table: { width: '100%', borderCollapse: 'collapse', fontSize: 13, color: '#475569' }, email: { color: '#94a3b8', fontSize: 12 }, role: { padding: '4px 8px', borderRadius: 12, background: '#eff6ff', color: '#1d4ed8', fontSize: 12, fontWeight: 600 }, status: { padding: '4px 8px', borderRadius: 12, fontSize: 12, fontWeight: 650 }, active: { background: '#dcfce7', color: '#15803d' }, inactive: { background: '#f1f5f9', color: '#64748b' }, actions: { display: 'flex', alignItems: 'center', gap: 4 }, statusButton: { display: 'flex', alignItems: 'center', gap: 4, padding: '5px 8px', border: '1px solid #cbd5e1', borderRadius: 6, background: 'white', color: '#334155', cursor: 'pointer', fontSize: 11 }, currentAccount: { color: '#64748b', fontSize: 11, fontWeight: 600, whiteSpace: 'nowrap' }, form: { alignSelf: 'start', padding: 22, border: '1px solid #e5eaf1', borderRadius: 12, background: 'white' }, formHeading: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 18 }, cancel: { border: 0, background: 'transparent', color: '#2563eb', cursor: 'pointer' }, label: { display: 'grid', gap: 6, marginBottom: 14, color: '#475569', fontSize: 13, fontWeight: 600 }, input: { width: '100%', boxSizing: 'border-box', padding: '9px 10px', border: '1px solid #cbd5e1', borderRadius: 7, background: 'white', color: '#172033', font: 'inherit', fontSize: 14 }, submit: { display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 7, width: '100%', padding: '10px', border: 0, borderRadius: 7, background: '#2563eb', color: 'white', cursor: 'pointer', fontWeight: 700 },
+  fieldError: { margin: '-8px 0 10px', color: '#b91c1c', fontSize: 12 },              // ← NEW
 };

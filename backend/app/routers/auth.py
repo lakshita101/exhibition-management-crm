@@ -18,8 +18,19 @@ def log_attempt(db: Session, email: str, status_msg: str, ip: str):
     db.add(log)
     db.commit()
 
+def account_locked_error(locked_until: datetime) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_423_LOCKED,
+        detail={
+            "message": "Your account is blocked. Try again after 30 minutes.",
+            "locked_until": f"{locked_until.isoformat()}Z",
+        },
+    )
+
 @router.post("/login", response_model=schemas.TokenResponse)
 def login(request_data: schemas.LoginRequest, request: Request, db: Session = Depends(get_db)):
+    print(request_data)
+    print(utils.hash_password("admin123"))
     client_ip = request.client.host
     user = db.query(User).filter(User.email == request_data.email).first()
     now = datetime.utcnow()
@@ -27,10 +38,7 @@ def login(request_data: schemas.LoginRequest, request: Request, db: Session = De
     if user and user.locked_until:
         if user.locked_until > now:
             log_attempt(db, request_data.email, "FAILED_ACCOUNT_LOCKED", client_ip)
-            raise HTTPException(
-                status_code=status.HTTP_423_LOCKED,
-                detail="Account locked after too many failed login attempts. Try again in 30 minutes."
-            )
+            raise account_locked_error(user.locked_until)
         user.failed_login_attempts = 0
         user.locked_until = None
         db.commit()
@@ -42,10 +50,7 @@ def login(request_data: schemas.LoginRequest, request: Request, db: Session = De
                 user.locked_until = now + ACCOUNT_LOCK_DURATION
                 db.commit()
                 log_attempt(db, request_data.email, "FAILED_ACCOUNT_LOCKED", client_ip)
-                raise HTTPException(
-                    status_code=status.HTTP_423_LOCKED,
-                    detail="Account locked after too many failed login attempts. Try again in 30 minutes."
-                )
+                raise account_locked_error(user.locked_until)
             db.commit()
         log_attempt(db, request_data.email, "FAILED_INVALID_CREDENTIALS", client_ip)
         raise HTTPException(

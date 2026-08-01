@@ -31,29 +31,35 @@ def get_user(db: Session, user_id: int) -> User:
         raise HTTPException(status_code=404, detail="User not found")
     return user
 
-@router.get("/users", response_model=list[UserResponse], dependencies=[Depends(require_role(["Admin"]))])
+@router.get("/users", response_model=list[UserResponse], dependencies=[Depends(require_role(["Administrator"]))])
 def list_users(db: Session = Depends(get_db)):
     users = db.query(User).options(joinedload(User.role)).order_by(User.name).all()
     return [serialize_user(user) for user in users]
 
-@router.post("/users", response_model=UserResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["Admin"]))])
+@router.post("/users", response_model=UserResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["Administrator"]))])
 def create_user(payload: AdminUserCreate, db: Session = Depends(get_db)):
-    if db.query(User).filter(User.email == payload.email).first():
-        raise HTTPException(status_code=409, detail="A user with this email already exists")
-    user = User(
-        name=payload.name,
-        email=payload.email,
-        password_hash=hash_password(payload.password),
-        department=payload.department,
-        role=get_role(db, payload.role),
-        is_active=True,
-    )
-    db.add(user)
-    db.commit()
-    db.refresh(user)
-    return serialize_user(user)
+    try:
+        print(payload)
+        if db.query(User).filter(User.email == payload.email).first():
+            raise HTTPException(status_code=409, detail="A user with this email already exists")
+        user = User(
+            name=payload.name,
+            email=payload.email,
+            password_hash=hash_password(payload.password),
+            department=payload.department,
+            role=get_role(db, payload.role),
+            is_active=True,
+        )
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+        return serialize_user(user)
+    except Exception as e:
+        db.rollback()   
+        print("Issue:", e)
+        raise
 
-@router.patch("/users/{user_id}", response_model=UserResponse, dependencies=[Depends(require_role(["Admin"]))])
+@router.patch("/users/{user_id}", response_model=UserResponse, dependencies=[Depends(require_role(["Administrator"]))])
 def update_user(user_id: int, payload: AdminUserUpdate, db: Session = Depends(get_db)):
     user = get_user(db, user_id)
     changes = payload.model_dump(exclude_unset=True)
@@ -67,7 +73,7 @@ def update_user(user_id: int, payload: AdminUserUpdate, db: Session = Depends(ge
     db.refresh(user)
     return serialize_user(user)
 
-@router.patch("/users/{user_id}/status", response_model=UserResponse, dependencies=[Depends(require_role(["Admin"]))])
+@router.patch("/users/{user_id}/status", response_model=UserResponse, dependencies=[Depends(require_role(["Administrator"]))])
 def set_account_status(user_id: int, payload: AccountStatusUpdate, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     user = get_user(db, user_id)
     if user.id == current_user.id and not payload.is_active:
@@ -77,7 +83,7 @@ def set_account_status(user_id: int, payload: AccountStatusUpdate, current_user:
     db.refresh(user)
     return serialize_user(user)
 
-@router.post("/users/{user_id}/reset-password", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_role(["Admin"]))])
+@router.post("/users/{user_id}/reset-password", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_role(["Administrator"]))])
 def admin_reset_password(user_id: int, payload: AdminPasswordReset, db: Session = Depends(get_db)):
     user = get_user(db, user_id)
     user.password_hash = hash_password(payload.new_password)
@@ -85,7 +91,7 @@ def admin_reset_password(user_id: int, payload: AdminPasswordReset, db: Session 
     user.locked_until = None
     db.commit()
 
-@router.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_role(["Admin"]))])
+@router.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_role(["Administrator"]))])
 def delete_user(user_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     user = get_user(db, user_id)
     if user.id == current_user.id:

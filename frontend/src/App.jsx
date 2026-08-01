@@ -16,10 +16,10 @@ export default function App() {
     setUser(null);
   };
 
-  if (user) {
-    return user.role === 'Admin'
-      ? <AdminDashboard user={user} onLogout={handleLogout} />
-      : <UserDashboard user={user} onLogout={handleLogout} />;
+ if (user) {
+return user.role === 'Administrator'                       
+? <AdminDashboard user={user} onLogout={handleLogout} />
+: <UserDashboard user={user} onLogout={handleLogout} />;
   }
 
   return (
