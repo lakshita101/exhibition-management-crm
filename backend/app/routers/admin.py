@@ -1,10 +1,13 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from datetime import date, datetime, time, timedelta
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
 from app.dependencies import get_current_user, require_role
-from app.models import Role, User
-from app.schemas import AdminPasswordReset, AdminUserCreate, AdminUserUpdate, AccountStatusUpdate, UserResponse
+from app.models import Lead, Role, User
+from app.schemas import AdminPasswordReset, AdminUserCreate, AdminUserUpdate, AccountStatusUpdate, LeadSummaryResponse, RoleResponse, UserResponse
 from app.utils import hash_password
 
 router = APIRouter(prefix="/api/admin", tags=["Administration"])
@@ -17,6 +20,7 @@ def serialize_user(user: User) -> UserResponse:
         department=user.department,
         role=user.role.name,
         is_active=user.is_active,
+        profile_photo=user.profile_photo,
     )
 
 def get_role(db: Session, role_name: str) -> Role:
@@ -30,6 +34,55 @@ def get_user(db: Session, user_id: int) -> User:
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     return user
+
+@router.get("/dashboard/leads/summary", response_model=LeadSummaryResponse)
+def lead_sales_summary(
+    start_date: date | None = Query(default=None),
+    end_date: date | None = Query(default=None),
+    exhibition: str | None = Query(default=None),
+    current_user: User = Depends(require_role(["Sales Manager"])),
+    db: Session = Depends(get_db),
+):
+    scoped_query = db.query(Lead)
+    exhibitions = [value for (value,) in scoped_query.with_entities(Lead.exhibition).distinct().order_by(Lead.exhibition).all() if value]
+    query = scoped_query
+    if start_date:
+        query = query.filter(Lead.created_at >= datetime.combine(start_date, time.min))
+    if end_date:
+        query = query.filter(Lead.created_at < datetime.combine(end_date + timedelta(days=1), time.min))
+    if exhibition and exhibition != "all":
+        query = query.filter(Lead.exhibition == exhibition)
+
+    totals = query.with_entities(
+        func.count(Lead.id),
+        func.sum(case((Lead.status == "Active", 1), else_=0)),
+        func.sum(case((Lead.status == "New", 1), else_=0)),
+        func.sum(case((Lead.status == "Lost", 1), else_=0)),
+        func.sum(case((Lead.status == "Converted", 1), else_=0)),
+    ).one()
+    return LeadSummaryResponse(
+        total_leads=totals[0] or 0,
+        active_leads=totals[1] or 0,
+        new_leads=totals[2] or 0,
+        lost_leads=totals[3] or 0,
+        converted_leads=totals[4] or 0,
+        exhibitions=exhibitions,
+        refreshed_at=datetime.utcnow(),
+    )
+
+@router.get("/roles", response_model=list[RoleResponse], dependencies=[Depends(require_role(["Administrator"]))])
+def list_roles(db: Session = Depends(get_db)):
+    roles = db.query(Role).options(joinedload(Role.parent_role)).order_by(Role.parent_role_id, Role.name).all()
+    return [
+        RoleResponse(
+            id=role.id,
+            name=role.name,
+            permissions=role.permissions,
+            parent_role_id=role.parent_role_id,
+            parent_role_name=role.parent_role.name if role.parent_role else None,
+        )
+        for role in roles
+    ]
 
 @router.get("/users", response_model=list[UserResponse], dependencies=[Depends(require_role(["Administrator"]))])
 def list_users(db: Session = Depends(get_db)):

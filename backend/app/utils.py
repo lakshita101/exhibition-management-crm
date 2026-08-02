@@ -33,6 +33,12 @@ def create_refresh_token(data: dict) -> str:
     to_encode.update({"exp": expire, "type": "refresh"})
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
+def create_reset_token(data: dict) -> str:                                    # ← NEW
+    to_encode = data.copy()                                                   # ← NEW
+    expire = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=15)  # ← NEW
+    to_encode.update({"exp": expire, "type": "reset"})                        # ← NEW
+    return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)             # ← NEW
+
 def decode_token(token: str) -> dict:
     try:
         return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])

@@ -145,7 +145,7 @@ export default function UserManagement() {
         <select name="role" value={form.role} onChange={handleChange} style={styles.input} disabled={!form.department}>
           <option value="">{form.department ? 'Select a role' : 'Select department first'}</option>
           {(ROLES_BY_DEPARTMENT[form.department] || []).map((r) => (
-            <option key={r} value={r}>{r}</option>
+            <option key={r} value={r}>{r === 'Sales Executive' ? `↳ ${r}` : r}</option>
           ))}
         </select>
       </label>

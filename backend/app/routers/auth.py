@@ -1,12 +1,14 @@
 from datetime import datetime, timedelta
+from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, status, Request
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import User, AuditLog
 from app import schemas, utils, dependencies
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
+UPLOADS_DIRECTORY = Path(__file__).resolve().parents[2] / "uploads"
 
 # Simple in-memory blacklist for demonstration
 BLACK_LISTED_TOKENS = set()
@@ -25,6 +27,17 @@ def account_locked_error(locked_until: datetime) -> HTTPException:
             "message": "Your account is blocked. Try again after 30 minutes.",
             "locked_until": f"{locked_until.isoformat()}Z",
         },
+    )
+
+def serialize_user(user: User) -> schemas.UserResponse:
+    return schemas.UserResponse(
+        id=user.id,
+        name=user.name,
+        email=user.email,
+        department=user.department,
+        role=user.role.name,
+        is_active=user.is_active,
+        profile_photo=user.profile_photo,
     )
 
 @router.post("/login", response_model=schemas.TokenResponse)
@@ -73,20 +86,71 @@ def login(request_data: schemas.LoginRequest, request: Request, db: Session = De
 
     log_attempt(db, request_data.email, "LOGIN_SUCCESS", client_ip)
 
-    user_info = schemas.UserResponse(
-        id=user.id,
-        name=user.name,
-        email=user.email,
-        department=user.department,
-        role=user.role.name,
-        is_active=user.is_active,
-    )
+    user_info = serialize_user(user)
 
     return schemas.TokenResponse(
         access_token=access_token,
         refresh_token=refresh_token,
         user=user_info
     )
+
+@router.patch("/me", response_model=schemas.UserResponse)
+def update_profile(
+    payload: schemas.ProfileUpdate,
+    current_user: User = Depends(dependencies.get_current_user),
+    db: Session = Depends(get_db),
+):
+    changes = payload.model_dump(exclude_unset=True)
+    if "email" in changes and db.query(User).filter(User.email == changes["email"], User.id != current_user.id).first():
+        raise HTTPException(status_code=409, detail="A user with this email already exists")
+    for field, value in changes.items():
+        setattr(current_user, field, value)
+    db.commit()
+    db.refresh(current_user)
+    return serialize_user(current_user)
+
+@router.post("/me/profile-photo", response_model=schemas.UserResponse)
+async def upload_profile_photo(
+    photo: UploadFile = File(...),
+    current_user: User = Depends(dependencies.get_current_user),
+    db: Session = Depends(get_db),
+):
+    allowed_types = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
+    if photo.content_type not in allowed_types:
+        raise HTTPException(status_code=415, detail="Use a JPG, PNG, or WebP image")
+
+    content = await photo.read()
+    if len(content) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Profile photo must be 5 MB or smaller")
+
+    UPLOADS_DIRECTORY.mkdir(parents=True, exist_ok=True)
+    suffix = allowed_types[photo.content_type]
+    filename = f"profile-{current_user.id}{suffix}"
+    destination = UPLOADS_DIRECTORY / filename
+    if current_user.profile_photo:
+        previous = Path(current_user.profile_photo).name
+        previous_path = UPLOADS_DIRECTORY / previous
+        if previous_path.exists() and previous_path != destination:
+            previous_path.unlink()
+    destination.write_bytes(content)
+    current_user.profile_photo = f"/uploads/{filename}"
+    db.commit()
+    db.refresh(current_user)
+    return serialize_user(current_user)
+
+@router.delete("/me/profile-photo", response_model=schemas.UserResponse)
+def remove_profile_photo(
+    current_user: User = Depends(dependencies.get_current_user),
+    db: Session = Depends(get_db),
+):
+    if current_user.profile_photo:
+        photo_path = UPLOADS_DIRECTORY / Path(current_user.profile_photo).name
+        if photo_path.exists():
+            photo_path.unlink()
+        current_user.profile_photo = None
+        db.commit()
+        db.refresh(current_user)
+    return serialize_user(current_user)
 
 @router.post("/refresh")
 def refresh_token(body: schemas.RefreshTokenRequest, db: Session = Depends(get_db)):
@@ -117,7 +181,7 @@ def forgot_password(body: schemas.ForgotPasswordRequest, db: Session = Depends(g
     if not user:
         return {"message": "If the email exists, a password reset link has been sent."}
     
-    reset_token = utils.create_access_token({"sub": str(user.id), "type": "reset"})
+    reset_token = utils.create_reset_token({"sub": str(user.id)})   # ← CHANGED
     # Here you would trigger an email sender (e.g., SendGrid/SMTP)
     return {"message": "Reset token generated", "debug_reset_token": reset_token}
 
@@ -136,3 +200,5 @@ def reset_password(body: schemas.ResetPasswordRequest, db: Session = Depends(get
     user.locked_until = None
     db.commit()
     return {"message": "Password successfully updated"}
+
+    
