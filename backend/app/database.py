@@ -78,3 +78,86 @@ def apply_compatibility_migrations():
             connection.execute(text("UPDATE leads SET lead_code = printf('LEAD-%06d', id) WHERE lead_code IS NULL"))
             connection.execute(text("UPDATE leads SET created_by = assigned_to WHERE created_by IS NULL"))
             connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_leads_lead_code ON leads (lead_code)"))
+        client_columns = {column["name"] for column in inspector.get_columns("clients")} if "clients" in table_names else set()
+        client_additions = {
+            "client_code": "VARCHAR(30)", "company_logo": "VARCHAR(255)",
+            "gst_vat_number": "VARCHAR(60)", "website": "VARCHAR(255)",
+            "industry": "VARCHAR(100)", "address": "TEXT", "country": "VARCHAR(80)",
+            "state": "VARCHAR(80)", "city": "VARCHAR(80)", "pin_code": "VARCHAR(20)",
+            "billing_address": "TEXT", "shipping_address": "TEXT",
+            "secondary_contact": "VARCHAR(100)", "landline": "VARCHAR(30)",
+            "account_manager_name": "VARCHAR(100)",
+            "is_archived": "BOOLEAN NOT NULL DEFAULT 0", "archived_at": "DATETIME",
+        }
+        for column_name, definition in client_additions.items():
+            if client_columns and column_name not in client_columns:
+                connection.execute(text(f"ALTER TABLE clients ADD COLUMN {column_name} {definition}"))
+        if client_columns:
+            connection.execute(text("UPDATE clients SET client_code = printf('CLIENT-%06d', id) WHERE client_code IS NULL"))
+            connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_clients_client_code ON clients (client_code)"))
+        exhibition_columns = {column["name"] for column in inspector.get_columns("exhibitions")} if "exhibitions" in table_names else set()
+        exhibition_additions = {
+            "exhibition_code": "VARCHAR(30)", "industry": "VARCHAR(100)",
+            "organizer": "VARCHAR(150)", "venue": "VARCHAR(180)", "city": "VARCHAR(80)",
+            "country": "VARCHAR(80)", "hall_number": "VARCHAR(50)",
+            "registration_deadline": "DATE", "status": "VARCHAR(30) NOT NULL DEFAULT 'Upcoming'",
+            "description": "TEXT", "is_archived": "BOOLEAN NOT NULL DEFAULT 0",
+            "archived_at": "DATETIME", "created_by": "INTEGER", "created_at": "DATETIME",
+            "updated_at": "DATETIME",
+        }
+        for column_name, definition in exhibition_additions.items():
+            if exhibition_columns and column_name not in exhibition_columns:
+                connection.execute(text(f"ALTER TABLE exhibitions ADD COLUMN {column_name} {definition}"))
+        if exhibition_columns:
+            connection.execute(text("UPDATE exhibitions SET exhibition_code = printf('EXH-%06d', id) WHERE exhibition_code IS NULL"))
+            connection.execute(text("UPDATE exhibitions SET created_at = CURRENT_TIMESTAMP WHERE created_at IS NULL"))
+            connection.execute(text("UPDATE exhibitions SET updated_at = CURRENT_TIMESTAMP WHERE updated_at IS NULL"))
+            connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_exhibitions_exhibition_code ON exhibitions (exhibition_code)"))
+        quotation_columns = {column["name"] for column in inspector.get_columns("client_quotations")} if "client_quotations" in table_names else set()
+        if quotation_columns and "booth_booking_id" not in quotation_columns:
+            connection.execute(text("ALTER TABLE client_quotations ADD COLUMN booth_booking_id INTEGER"))
+            connection.execute(text("CREATE INDEX IF NOT EXISTS ix_client_quotations_booth_booking_id ON client_quotations (booth_booking_id)"))
+        quotation_additions = {
+            "exhibition_id": "INTEGER", "booth_id": "INTEGER", "sales_executive_id": "INTEGER",
+            "issue_date": "DATE", "expiry_date": "DATE", "currency": "VARCHAR(10) NOT NULL DEFAULT 'INR'",
+            "subtotal": "NUMERIC(12, 2) NOT NULL DEFAULT 0", "gst_rate": "NUMERIC(5, 2) NOT NULL DEFAULT 18",
+            "gst_amount": "NUMERIC(12, 2) NOT NULL DEFAULT 0", "discount": "NUMERIC(12, 2) NOT NULL DEFAULT 0",
+            "notes": "TEXT", "revision_number": "INTEGER NOT NULL DEFAULT 1", "approved_by": "INTEGER",
+            "approved_at": "DATETIME", "sent_at": "DATETIME", "accepted_at": "DATETIME",
+            "rejected_at": "DATETIME", "converted_at": "DATETIME",
+        }
+        for column_name, definition in quotation_additions.items():
+            if quotation_columns and column_name not in quotation_columns:
+                connection.execute(text(f"ALTER TABLE client_quotations ADD COLUMN {column_name} {definition}"))
+        invoice_columns = {column["name"] for column in inspector.get_columns("invoices")} if "invoices" in table_names else set()
+        if invoice_columns and "booth_booking_id" not in invoice_columns:
+            connection.execute(text("ALTER TABLE invoices ADD COLUMN booth_booking_id INTEGER"))
+            connection.execute(text("CREATE INDEX IF NOT EXISTS ix_invoices_booth_booking_id ON invoices (booth_booking_id)"))
+        invoice_additions = {
+            "quotation_id": "INTEGER", "invoice_date": "DATE", "due_date": "DATE",
+            "currency": "VARCHAR(10) NOT NULL DEFAULT 'INR'", "subtotal": "NUMERIC(12, 2) NOT NULL DEFAULT 0",
+            "gst_rate": "NUMERIC(5, 2) NOT NULL DEFAULT 18", "gst_amount": "NUMERIC(12, 2) NOT NULL DEFAULT 0",
+            "discount": "NUMERIC(12, 2) NOT NULL DEFAULT 0", "balance_due": "NUMERIC(12, 2) NOT NULL DEFAULT 0",
+            "payment_terms": "TEXT", "generated_at": "DATETIME", "sent_at": "DATETIME", "cancelled_at": "DATETIME",
+        }
+        for column_name, definition in invoice_additions.items():
+            if invoice_columns and column_name not in invoice_columns:
+                connection.execute(text(f"ALTER TABLE invoices ADD COLUMN {column_name} {definition}"))
+        if invoice_columns:
+            connection.execute(text("UPDATE invoices SET invoice_date = date(issued_at) WHERE invoice_date IS NULL"))
+            connection.execute(text("UPDATE invoices SET due_date = date(due_at) WHERE due_date IS NULL AND due_at IS NOT NULL"))
+            connection.execute(text("UPDATE invoices SET subtotal = amount WHERE subtotal = 0"))
+            connection.execute(text("UPDATE invoices SET balance_due = MAX(amount - paid_amount, 0) WHERE balance_due = 0"))
+            connection.execute(text("UPDATE invoices SET status = CASE WHEN paid_amount >= amount AND amount > 0 THEN 'Paid' WHEN paid_amount > 0 THEN 'Partially Paid' ELSE 'Generated' END WHERE status IN ('Pending', 'Paid')"))
+        payment_columns = {column["name"] for column in inspector.get_columns("invoice_payments")} if "invoice_payments" in table_names else set()
+        if payment_columns and "status" not in payment_columns:
+            connection.execute(text("ALTER TABLE invoice_payments ADD COLUMN status VARCHAR(20) NOT NULL DEFAULT 'Paid'"))
+        task_columns = {column["name"] for column in inspector.get_columns("sales_tasks")} if "sales_tasks" in table_names else set()
+        task_additions = {"task_code":"VARCHAR(30)","description":"TEXT","priority":"VARCHAR(20) NOT NULL DEFAULT 'Medium'","start_at":"DATETIME","reminder_at":"DATETIME","reminder_sent_at":"DATETIME","completed_at":"DATETIME","lead_id":"INTEGER","client_id":"INTEGER","exhibition_id":"INTEGER","created_by":"INTEGER","updated_at":"DATETIME"}
+        for column_name, definition in task_additions.items():
+            if task_columns and column_name not in task_columns: connection.execute(text(f"ALTER TABLE sales_tasks ADD COLUMN {column_name} {definition}"))
+        if task_columns:
+            connection.execute(text("UPDATE sales_tasks SET task_code = printf('TASK-%06d', id) WHERE task_code IS NULL"))
+            connection.execute(text("UPDATE sales_tasks SET created_by = assigned_to WHERE created_by IS NULL"))
+            connection.execute(text("UPDATE sales_tasks SET updated_at = created_at WHERE updated_at IS NULL"))
+            connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_sales_tasks_task_code ON sales_tasks (task_code)"))

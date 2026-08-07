@@ -1,0 +1,233 @@
+import uuid
+from datetime import datetime
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, EmailStr, Field
+from sqlalchemy import or_
+from sqlalchemy.orm import Session
+
+from app.database import get_db
+from app.dependencies import require_role
+from app.models import (Client, ClientAttachment, ClientCommunication, ClientContact,
+                        ClientExhibition, ClientQuotation, Exhibition, Invoice, User)
+
+router = APIRouter(prefix="/api/clients", tags=["Client Management"])
+CLIENT_UPLOADS = Path(__file__).resolve().parents[2] / "client_uploads"
+ALLOWED = {"application/pdf", "image/jpeg", "image/png", "image/webp",
+           "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
+
+
+class ClientUpdate(BaseModel):
+    company_name: str | None = Field(default=None, min_length=1)
+    company_logo: str | None = None
+    gst_vat_number: str | None = None
+    website: str | None = None
+    industry: str | None = None
+    address: str | None = None
+    country: str | None = None
+    state: str | None = None
+    city: str | None = None
+    pin_code: str | None = None
+    billing_address: str | None = None
+    shipping_address: str | None = None
+    contact_person: str | None = None
+    secondary_contact: str | None = None
+    email: EmailStr | None = None
+    phone: str | None = None
+    landline: str | None = None
+    account_manager: str | None = None
+    assigned_to: int | None = None
+    status: str | None = None
+
+
+class ContactCreate(BaseModel):
+    name: str = Field(min_length=1)
+    designation: str | None = None
+    email: EmailStr | None = None
+    mobile: str | None = None
+    is_primary: bool = False
+
+
+class CommunicationCreate(BaseModel):
+    communication_type: str = Field(min_length=1)
+    summary: str = Field(min_length=1)
+
+
+class ExhibitionLink(BaseModel):
+    exhibition_id: int
+    notes: str | None = None
+
+
+def scoped_query(db: Session, user: User):
+    query = db.query(Client)
+    if user.role.name == "Sales Executive":
+        query = query.filter(Client.assigned_to == user.id)
+    return query
+
+
+def get_owned(db: Session, client_id: int, user: User):
+    client = scoped_query(db, user).filter(Client.id == client_id).first()
+    if not client:
+        raise HTTPException(status_code=404, detail="Client not found")
+    return client
+
+
+def serialize(client: Client):
+    return {
+        "id": client.id, "client_id": client.client_code or f"CLIENT-{client.id:06d}",
+        "company_name": client.company_name,
+        "company_logo": f"/client-files/{client.company_logo}" if client.company_logo else None,
+        "gst_vat_number": client.gst_vat_number, "website": client.website,
+        "industry": client.industry, "address": client.address, "country": client.country,
+        "state": client.state, "city": client.city, "pin_code": client.pin_code,
+        "billing_address": client.billing_address, "shipping_address": client.shipping_address,
+        "primary_contact": client.contact_person, "secondary_contact": client.secondary_contact,
+        "email": client.email, "mobile": client.phone, "landline": client.landline,
+        "account_manager": client.account_manager_name,
+        "account_manager_id": client.assigned_to, "status": client.status,
+        "is_repeat_customer": client.is_repeat_customer, "is_archived": client.is_archived,
+        "converted_from_lead_id": client.converted_from_lead_id, "created_at": client.created_at,
+    }
+
+
+@router.get("")
+def list_clients(search: str | None = None, archived: bool = False,
+                 user: User = Depends(require_role(["Sales Executive", "Sales Manager"])), db: Session = Depends(get_db)):
+    query = scoped_query(db, user)
+    if archived:
+        query = query.filter(Client.is_archived.is_(True))
+    elif not search:
+        query = query.filter(Client.is_archived.is_(False))
+    if search:
+        value = f"%{search.strip()}%"
+        query = query.filter(or_(Client.client_code.ilike(value), Client.company_name.ilike(value), Client.email.ilike(value), Client.phone.ilike(value)))
+    return [serialize(item) for item in query.order_by(Client.created_at.desc()).all()]
+
+
+@router.get("/options/exhibitions")
+def exhibition_options(user: User = Depends(require_role(["Sales Executive", "Sales Manager"])), db: Session = Depends(get_db)):
+    return [{"id": item.id, "name": item.name} for item in db.query(Exhibition).order_by(Exhibition.start_date.desc()).all()]
+
+
+@router.get("/{client_id}")
+def client_detail(client_id: int, user: User = Depends(require_role(["Sales Executive", "Sales Manager"])), db: Session = Depends(get_db)):
+    client = get_owned(db, client_id, user)
+    result = serialize(client)
+    result["contacts"] = [{"id": c.id, "name": c.name, "designation": c.designation, "email": c.email, "mobile": c.mobile, "is_primary": c.is_primary} for c in db.query(ClientContact).filter_by(client_id=client.id).all()]
+    result["communications"] = [{"id": c.id, "type": c.communication_type, "summary": c.summary, "actor": c.actor.name, "created_at": c.created_at} for c in db.query(ClientCommunication).filter_by(client_id=client.id).order_by(ClientCommunication.created_at.desc()).all()]
+    result["attachments"] = [{"id": a.id, "name": a.original_name, "category": a.category, "size_bytes": a.size_bytes, "created_at": a.created_at} for a in db.query(ClientAttachment).filter_by(client_id=client.id).order_by(ClientAttachment.created_at.desc()).all()]
+    result["exhibitions"] = [{"id": link.id, "exhibition_id": exhibition.id, "name": exhibition.name, "notes": link.notes} for link, exhibition in db.query(ClientExhibition, Exhibition).join(Exhibition, Exhibition.id == ClientExhibition.exhibition_id).filter(ClientExhibition.client_id == client.id).all()]
+    result["quotations"] = [{"id": q.id, "number": q.quotation_number, "amount": float(q.amount), "status": q.status, "issued_at": q.issued_at} for q in db.query(ClientQuotation).filter_by(client_id=client.id).order_by(ClientQuotation.issued_at.desc()).all()]
+    result["payments"] = [{"id": i.id, "invoice_number": i.invoice_number, "amount": float(i.amount), "paid_amount": float(i.paid_amount), "status": i.status, "issued_at": i.issued_at} for i in db.query(Invoice).filter_by(client_id=client.id).order_by(Invoice.issued_at.desc()).all()]
+    return result
+
+
+@router.patch("/{client_id}")
+def update_client(client_id: int, payload: ClientUpdate, user: User = Depends(require_role(["Sales Executive", "Sales Manager"])), db: Session = Depends(get_db)):
+    client = get_owned(db, client_id, user)
+    changes = payload.model_dump(exclude_unset=True)
+    if "account_manager" in changes:
+        changes["account_manager_name"] = changes.pop("account_manager")
+    if changes.get("status") not in (None, "Active", "Inactive"):
+        raise HTTPException(status_code=422, detail="Status must be Active or Inactive")
+    if "assigned_to" in changes and user.role.name != "Sales Manager":
+        changes.pop("assigned_to")
+    for key, value in changes.items():
+        setattr(client, key, str(value).lower() if key == "email" and value else value)
+    db.add(ClientCommunication(client_id=client.id, actor_id=user.id, communication_type="Profile Update", summary="Client profile updated"))
+    db.commit(); db.refresh(client)
+    return serialize(client)
+
+
+@router.post("/{client_id}/logo", status_code=status.HTTP_201_CREATED)
+async def upload_company_logo(client_id: int, logo: UploadFile = File(...), user: User = Depends(require_role(["Sales Executive", "Sales Manager"])), db: Session = Depends(get_db)):
+    client = get_owned(db, client_id, user)
+    if logo.content_type not in {"image/jpeg", "image/png", "image/webp"}:
+        raise HTTPException(status_code=415, detail="Company logo must be a JPG, PNG, or WebP image")
+    content = await logo.read()
+    if not content or len(content) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Company logo must be between 1 byte and 5 MB")
+    CLIENT_UPLOADS.mkdir(parents=True, exist_ok=True)
+    suffix = Path(logo.filename or "logo").suffix.lower()
+    stored = f"logo-{client.id}-{uuid.uuid4().hex}{suffix}"
+    (CLIENT_UPLOADS / stored).write_bytes(content)
+    previous = client.company_logo
+    client.company_logo = stored
+    db.add(ClientCommunication(client_id=client.id, actor_id=user.id, communication_type="Profile Update", summary="Company logo updated"))
+    db.commit()
+    if previous and previous.startswith(f"logo-{client.id}-"):
+        previous_path = CLIENT_UPLOADS / previous
+        if previous_path.exists():
+            previous_path.unlink()
+    return {"company_logo": f"/api/clients/{client.id}/logo"}
+
+
+@router.get("/{client_id}/logo")
+def get_company_logo(client_id: int, user: User = Depends(require_role(["Sales Executive", "Sales Manager"])), db: Session = Depends(get_db)):
+    client = get_owned(db, client_id, user)
+    path = CLIENT_UPLOADS / (client.company_logo or "")
+    if not client.company_logo or not path.exists():
+        raise HTTPException(status_code=404, detail="Company logo not found")
+    content_type = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}.get(path.suffix.lower(), "application/octet-stream")
+    return FileResponse(path, media_type=content_type)
+
+
+@router.post("/{client_id}/archive")
+def archive_client(client_id: int, user: User = Depends(require_role(["Sales Executive", "Sales Manager"])), db: Session = Depends(get_db)):
+    client = get_owned(db, client_id, user); client.is_archived = True; client.archived_at = datetime.utcnow(); db.commit()
+    return serialize(client)
+
+
+@router.post("/{client_id}/restore")
+def restore_client(client_id: int, user: User = Depends(require_role(["Sales Executive", "Sales Manager"])), db: Session = Depends(get_db)):
+    client = get_owned(db, client_id, user); client.is_archived = False; client.archived_at = None; db.commit()
+    return serialize(client)
+
+
+@router.post("/{client_id}/contacts", status_code=status.HTTP_201_CREATED)
+def add_contact(client_id: int, payload: ContactCreate, user: User = Depends(require_role(["Sales Executive", "Sales Manager"])), db: Session = Depends(get_db)):
+    client = get_owned(db, client_id, user)
+    if payload.is_primary:
+        db.query(ClientContact).filter_by(client_id=client.id).update({"is_primary": False})
+    row = ClientContact(client_id=client.id, **payload.model_dump()); db.add(row)
+    db.add(ClientCommunication(client_id=client.id, actor_id=user.id, communication_type="Contact", summary=f"Added contact {payload.name}")); db.commit(); db.refresh(row)
+    return {"id": row.id, **payload.model_dump()}
+
+
+@router.post("/{client_id}/communications", status_code=status.HTTP_201_CREATED)
+def add_communication(client_id: int, payload: CommunicationCreate, user: User = Depends(require_role(["Sales Executive", "Sales Manager"])), db: Session = Depends(get_db)):
+    client = get_owned(db, client_id, user)
+    row = ClientCommunication(client_id=client.id, actor_id=user.id, communication_type=payload.communication_type, summary=payload.summary)
+    db.add(row); db.commit(); db.refresh(row)
+    return {"id": row.id, "type": row.communication_type, "summary": row.summary, "actor": user.name, "created_at": row.created_at}
+
+
+@router.post("/{client_id}/exhibitions", status_code=status.HTTP_201_CREATED)
+def link_exhibition(client_id: int, payload: ExhibitionLink, user: User = Depends(require_role(["Sales Executive", "Sales Manager"])), db: Session = Depends(get_db)):
+    client = get_owned(db, client_id, user)
+    exhibition = db.query(Exhibition).filter_by(id=payload.exhibition_id).first()
+    if not exhibition: raise HTTPException(status_code=404, detail="Exhibition not found")
+    if db.query(ClientExhibition).filter_by(client_id=client.id, exhibition_id=exhibition.id).first(): raise HTTPException(status_code=409, detail="Exhibition already linked")
+    row = ClientExhibition(client_id=client.id, **payload.model_dump()); db.add(row); client.is_repeat_customer = db.query(ClientExhibition).filter_by(client_id=client.id).count() >= 1; db.commit()
+    return {"id": row.id, "name": exhibition.name}
+
+
+@router.post("/{client_id}/attachments", status_code=status.HTTP_201_CREATED)
+async def upload_attachment(client_id: int, category: str = Query(pattern="^(Agreement|Brochure)$"), attachment: UploadFile = File(...), user: User = Depends(require_role(["Sales Executive", "Sales Manager"])), db: Session = Depends(get_db)):
+    client = get_owned(db, client_id, user)
+    if attachment.content_type not in ALLOWED: raise HTTPException(status_code=415, detail="Use PDF, JPG, PNG, WebP, or DOCX files")
+    content = await attachment.read()
+    if not content or len(content) > 10 * 1024 * 1024: raise HTTPException(status_code=413, detail="File must be between 1 byte and 10 MB")
+    CLIENT_UPLOADS.mkdir(parents=True, exist_ok=True); suffix = Path(attachment.filename or "file").suffix.lower(); stored = f"{client.id}-{uuid.uuid4().hex}{suffix}"; (CLIENT_UPLOADS / stored).write_bytes(content)
+    row = ClientAttachment(client_id=client.id, uploaded_by=user.id, category=category, original_name=Path(attachment.filename or "file").name, stored_name=stored, content_type=attachment.content_type, size_bytes=len(content)); db.add(row)
+    db.add(ClientCommunication(client_id=client.id, actor_id=user.id, communication_type="Document", summary=f"Uploaded {category.lower()}: {row.original_name}")); db.commit(); db.refresh(row)
+    return {"id": row.id, "name": row.original_name, "category": row.category}
+
+
+@router.get("/{client_id}/attachments/{attachment_id}/download")
+def download_attachment(client_id: int, attachment_id: int, user: User = Depends(require_role(["Sales Executive", "Sales Manager"])), db: Session = Depends(get_db)):
+    get_owned(db, client_id, user); row = db.query(ClientAttachment).filter_by(id=attachment_id, client_id=client_id).first()
+    if not row or not (CLIENT_UPLOADS / row.stored_name).exists(): raise HTTPException(status_code=404, detail="File not found")
+    return FileResponse(CLIENT_UPLOADS / row.stored_name, media_type=row.content_type, filename=row.original_name)

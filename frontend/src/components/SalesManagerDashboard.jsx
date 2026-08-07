@@ -1,7 +1,13 @@
 import { useState } from 'react';
-import { BarChart3, LogOut, ShieldCheck, UserRound, Users } from 'lucide-react';
+import { BarChart3, Blocks, Building2, CalendarDays, ClipboardCheck, FileText, LogOut, ReceiptText, ShieldCheck, UserRound, Users } from 'lucide-react';
+import BoothManagement from './BoothManagement';
 import BusinessDashboard from './BusinessDashboard';
+import ClientManagement from './ClientManagement';
+import ExhibitionManagement from './ExhibitionManagement';
 import ManagerProfile from './ManagerProfile';
+import InvoiceManagement from './InvoiceManagement';
+import QuotationManagement from './QuotationManagement';
+import TaskCalendar from './TaskCalendar';
 import './SalesManagerDashboard.css';
 
 export default function SalesManagerDashboard({ user, onLogout, onUserUpdated }) {
@@ -12,6 +18,12 @@ export default function SalesManagerDashboard({ user, onLogout, onUserUpdated })
       <aside style={styles.sidebar}>
         <div style={styles.brand}><BarChart3 size={25} /> <span>Sales Hub</span></div>
         <button onClick={() => setView('dashboard')} style={{ ...styles.navItem, ...(view === 'dashboard' ? styles.navActive : {}) }}><Users size={19} /> Team performance</button>
+        <button onClick={() => setView('clients')} style={{ ...styles.navItem, ...(view === 'clients' ? styles.navActive : {}) }}><Building2 size={19} /> Team clients</button>
+        <button onClick={() => setView('exhibitions')} style={{ ...styles.navItem, ...(view === 'exhibitions' ? styles.navActive : {}) }}><CalendarDays size={19} /> Exhibitions</button>
+        <button onClick={() => setView('booths')} style={{ ...styles.navItem, ...(view === 'booths' ? styles.navActive : {}) }}><Blocks size={19} /> Booths & stalls</button>
+        <button onClick={() => setView('quotations')} style={{ ...styles.navItem, ...(view === 'quotations' ? styles.navActive : {}) }}><FileText size={19} /> Quotations</button>
+        <button onClick={() => setView('invoices')} style={{ ...styles.navItem, ...(view === 'invoices' ? styles.navActive : {}) }}><ReceiptText size={19} /> Invoices</button>
+        <button onClick={() => setView('tasks')} style={{ ...styles.navItem, ...(view === 'tasks' ? styles.navActive : {}) }}><ClipboardCheck size={19} /> Tasks & calendar</button>
         <button onClick={() => setView('profile')} style={{ ...styles.navItem, ...(view === 'profile' ? styles.navActive : {}) }}><UserRound size={19} /> My profile</button>
         <div style={styles.access}><ShieldCheck size={17} /><span>Sales Manager access</span></div>
         <button onClick={onLogout} style={styles.logout}><LogOut size={18} /> Sign out</button>
@@ -19,13 +31,13 @@ export default function SalesManagerDashboard({ user, onLogout, onUserUpdated })
       <main style={styles.main}>
         <header style={styles.header}>
           <div>
-            <p style={styles.eyebrow}>{view === 'dashboard' ? 'SALES PERFORMANCE' : 'ACCOUNT SETTINGS'}</p>
-            <h1 style={styles.title}>{view === 'dashboard' ? 'Team leads dashboard' : 'My profile'}</h1>
-            <p style={styles.subtitle}>{view === 'dashboard' ? `Welcome back, ${user?.name?.split(' ')[0]}. Monitor opportunities and spot bottlenecks across your team.` : 'Manage your Sales Manager account and contact details.'}</p>
+            <p style={styles.eyebrow}>{view === 'dashboard' ? 'SALES PERFORMANCE' : view === 'clients' ? 'CLIENT MANAGEMENT' : view === 'exhibitions' ? 'EXHIBITION MANAGEMENT' : view === 'booths' ? 'BOOTH MANAGEMENT' : view === 'quotations' ? 'QUOTATION MANAGEMENT' : view === 'invoices' ? 'INVOICE MANAGEMENT' : view === 'tasks' ? 'TASK MANAGEMENT' : 'ACCOUNT SETTINGS'}</p>
+            <h1 style={styles.title}>{view === 'dashboard' ? 'Team leads dashboard' : view === 'clients' ? 'Team client workspace' : view === 'exhibitions' ? 'Exhibition workspace' : view === 'booths' ? 'Booth inventory workspace' : view === 'quotations' ? 'Quotation approval workspace' : view === 'invoices' ? 'Financial records workspace' : view === 'tasks' ? 'Team tasks & calendar' : 'My profile'}</h1>
+            <p style={styles.subtitle}>{view === 'dashboard' ? `Welcome back, ${user?.name?.split(' ')[0]}. Monitor opportunities and spot bottlenecks across your team.` : view === 'clients' ? 'Review customer records, documents, participation and communication across your team.' : view === 'exhibitions' ? 'Create and manage exhibitions, exhibitors, bookings and event documents.' : view === 'booths' ? 'Manage floor inventory, pricing, availability and booth allocations.' : view === 'quotations' ? 'Review, approve or reject quotations submitted by the sales team.' : view === 'invoices' ? 'Track invoices, GST, payments, balances and receipts.' : view === 'tasks' ? 'Assign and monitor tasks across the sales team.' : 'Manage your Sales Manager account and contact details.'}</p>
           </div>
           <button onClick={() => setView('profile')} style={styles.avatar} aria-label="Open profile">{photoUrl ? <img src={photoUrl} alt="" style={styles.avatarImage} /> : user?.name?.charAt(0) || 'S'}</button>
         </header>
-        {view === 'dashboard' ? <BusinessDashboard /> : <ManagerProfile user={user} onUserUpdated={onUserUpdated} />}
+        {view === 'dashboard' ? <BusinessDashboard /> : view === 'clients' ? <ClientManagement /> : view === 'exhibitions' ? <ExhibitionManagement user={user} /> : view === 'booths' ? <BoothManagement user={user} /> : view === 'quotations' ? <QuotationManagement user={user} /> : view === 'invoices' ? <InvoiceManagement user={user} /> : view === 'tasks' ? <TaskCalendar user={user} /> : <ManagerProfile user={user} onUserUpdated={onUserUpdated} />}
       </main>
     </div>
   );

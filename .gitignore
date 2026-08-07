@@ -8,6 +8,8 @@ venv/
 .env
 *.db
 backend/uploads/
+backend/booth_uploads/
+backend/client_uploads/
 Notes.md
 
 # JavaScript

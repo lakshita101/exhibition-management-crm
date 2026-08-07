@@ -1,8 +1,9 @@
 import { Camera, Mail, Save, Trash2, UserRound } from 'lucide-react';
 import { useState } from 'react';
 import axios from 'axios';
+import './SalesManagerDashboard.css';
 
-const departments = ['', 'Sales', 'Management', 'Admin', 'Finance', 'Design'];
+const departments = ['', 'Sales', 'Admin', 'Finance', 'Design'];
 const API_ROOT = 'http://localhost:8000';
 
 export default function ManagerProfile({ user, onUserUpdated }) {

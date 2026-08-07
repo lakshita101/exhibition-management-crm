@@ -5,6 +5,7 @@ import AdminDashboard from './components/AdminDashboard';
 import UserDashboard from './components/UserDashboard';
 import SalesManagerDashboard from './components/SalesManagerDashboard';
 import SalesExecutiveDashboard from './components/SalesExecutiveDashboard';
+import FinanceDashboard from './components/FinanceDashboard';
 
 export default function App() {
   const [user, setUser] = useState(() => {
@@ -26,13 +27,16 @@ export default function App() {
 
   if (user) {
     if (['Admin', 'Administrator'].includes(user.role)) {
-      return <AdminDashboard user={user} onLogout={handleLogout} />;
+      return <AdminDashboard user={user} onLogout={handleLogout} onUserUpdated={handleUserUpdated} />;
     }
     if (user.role === 'Sales Manager') {
       return <SalesManagerDashboard user={user} onLogout={handleLogout} onUserUpdated={handleUserUpdated} />;
     }
     if (user.role === 'Sales Executive') {
       return <SalesExecutiveDashboard user={user} onLogout={handleLogout} onUserUpdated={handleUserUpdated} />;
+    }
+    if (user.role === 'Finance Team') {
+      return <FinanceDashboard user={user} onLogout={handleLogout} onUserUpdated={handleUserUpdated} />;
     }
     return <UserDashboard user={user} onLogout={handleLogout} onUserUpdated={handleUserUpdated} />;
   }

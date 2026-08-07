@@ -1,5 +1,5 @@
 import datetime
-from sqlalchemy import Column, Integer, String, DateTime, Date, ForeignKey, Boolean, Numeric, Text
+from sqlalchemy import Column, Integer, String, DateTime, Date, ForeignKey, Boolean, Numeric, Text, UniqueConstraint
 from sqlalchemy.orm import relationship
 from app.database import Base
 
@@ -74,11 +74,28 @@ class Client(Base):
     __tablename__ = "clients"
 
     id = Column(Integer, primary_key=True, index=True)
+    client_code = Column(String(30), unique=True, nullable=True, index=True)
     company_name = Column(String(150), nullable=False, index=True)
+    company_logo = Column(String(255), nullable=True)
+    gst_vat_number = Column(String(60), nullable=True)
+    website = Column(String(255), nullable=True)
+    industry = Column(String(100), nullable=True)
+    address = Column(Text, nullable=True)
+    country = Column(String(80), nullable=True)
+    state = Column(String(80), nullable=True)
+    city = Column(String(80), nullable=True)
+    pin_code = Column(String(20), nullable=True)
+    billing_address = Column(Text, nullable=True)
+    shipping_address = Column(Text, nullable=True)
     contact_person = Column(String(100), nullable=True)
+    secondary_contact = Column(String(100), nullable=True)
     email = Column(String(120), unique=True, index=True, nullable=True)
     phone = Column(String(30), nullable=True)
+    landline = Column(String(30), nullable=True)
+    account_manager_name = Column(String(100), nullable=True)
     status = Column(String(30), nullable=False, default="Active")  # Active, Inactive
+    is_archived = Column(Boolean, nullable=False, default=False, index=True)
+    archived_at = Column(DateTime, nullable=True)
     is_repeat_customer = Column(Boolean, nullable=False, default=False)
     exhibition = Column(String(120), nullable=True)
     assigned_to = Column(Integer, ForeignKey("users.id"), nullable=True)
@@ -87,6 +104,140 @@ class Client(Base):
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow, nullable=False)
 
     assignee = relationship("User")
+
+
+class ClientContact(Base):
+    __tablename__ = "client_contacts"
+    id = Column(Integer, primary_key=True, index=True)
+    client_id = Column(Integer, ForeignKey("clients.id"), nullable=False, index=True)
+    name = Column(String(100), nullable=False)
+    designation = Column(String(100), nullable=True)
+    email = Column(String(120), nullable=True)
+    mobile = Column(String(30), nullable=True)
+    is_primary = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+
+class ClientExhibition(Base):
+    __tablename__ = "client_exhibitions"
+    id = Column(Integer, primary_key=True, index=True)
+    client_id = Column(Integer, ForeignKey("clients.id"), nullable=False, index=True)
+    exhibition_id = Column(Integer, ForeignKey("exhibitions.id"), nullable=False, index=True)
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+
+class ClientCommunication(Base):
+    __tablename__ = "client_communications"
+    id = Column(Integer, primary_key=True, index=True)
+    client_id = Column(Integer, ForeignKey("clients.id"), nullable=False, index=True)
+    actor_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    communication_type = Column(String(40), nullable=False)
+    summary = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False, index=True)
+    actor = relationship("User")
+
+
+class ClientAttachment(Base):
+    __tablename__ = "client_attachments"
+    id = Column(Integer, primary_key=True, index=True)
+    client_id = Column(Integer, ForeignKey("clients.id"), nullable=False, index=True)
+    uploaded_by = Column(Integer, ForeignKey("users.id"), nullable=False)
+    category = Column(String(30), nullable=False)
+    original_name = Column(String(255), nullable=False)
+    stored_name = Column(String(255), unique=True, nullable=False)
+    content_type = Column(String(120), nullable=False)
+    size_bytes = Column(Integer, nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+
+class ClientQuotation(Base):
+    __tablename__ = "client_quotations"
+    id = Column(Integer, primary_key=True, index=True)
+    client_id = Column(Integer, ForeignKey("clients.id"), nullable=False, index=True)
+    exhibition_id = Column(Integer, ForeignKey("exhibitions.id"), nullable=True, index=True)
+    booth_id = Column(Integer, ForeignKey("booths.id"), nullable=True, index=True)
+    sales_executive_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    quotation_number = Column(String(60), nullable=False, unique=True, index=True)
+    amount = Column(Numeric(12, 2), nullable=False, default=0)
+    status = Column(String(30), nullable=False, default="Draft")
+    booth_booking_id = Column(Integer, ForeignKey("booth_bookings.id"), nullable=True, index=True)
+    issue_date = Column(Date, nullable=True)
+    expiry_date = Column(Date, nullable=True, index=True)
+    currency = Column(String(10), nullable=False, default="INR")
+    subtotal = Column(Numeric(12, 2), nullable=False, default=0)
+    gst_rate = Column(Numeric(5, 2), nullable=False, default=18)
+    gst_amount = Column(Numeric(12, 2), nullable=False, default=0)
+    discount = Column(Numeric(12, 2), nullable=False, default=0)
+    notes = Column(Text, nullable=True)
+    revision_number = Column(Integer, nullable=False, default=1)
+    approved_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    approved_at = Column(DateTime, nullable=True)
+    sent_at = Column(DateTime, nullable=True)
+    accepted_at = Column(DateTime, nullable=True)
+    rejected_at = Column(DateTime, nullable=True)
+    converted_at = Column(DateTime, nullable=True)
+    issued_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+
+class QuotationLineItem(Base):
+    __tablename__ = "quotation_line_items"
+    id = Column(Integer, primary_key=True, index=True)
+    quotation_id = Column(Integer, ForeignKey("client_quotations.id"), nullable=False, index=True)
+    service = Column(String(80), nullable=False)
+    description = Column(Text, nullable=True)
+    quantity = Column(Numeric(12, 2), nullable=False)
+    unit = Column(String(30), nullable=False, default="Unit")
+    unit_price = Column(Numeric(12, 2), nullable=False)
+    discount = Column(Numeric(12, 2), nullable=False, default=0)
+    gst_rate = Column(Numeric(5, 2), nullable=False, default=18)
+    tax_amount = Column(Numeric(12, 2), nullable=False, default=0)
+    line_total = Column(Numeric(12, 2), nullable=False)
+
+
+class QuotationRevision(Base):
+    __tablename__ = "quotation_revisions"
+    id = Column(Integer, primary_key=True, index=True)
+    quotation_id = Column(Integer, ForeignKey("client_quotations.id"), nullable=False, index=True)
+    revision_number = Column(Integer, nullable=False)
+    snapshot = Column(Text, nullable=False)
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+
+class QuotationStatusHistory(Base):
+    __tablename__ = "quotation_status_history"
+    id = Column(Integer, primary_key=True, index=True)
+    quotation_id = Column(Integer, ForeignKey("client_quotations.id"), nullable=False, index=True)
+    actor_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    status = Column(String(30), nullable=False)
+    comments = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    actor = relationship("User")
+
+
+class QuotationDeliveryLog(Base):
+    __tablename__ = "quotation_delivery_logs"
+    id = Column(Integer, primary_key=True, index=True)
+    quotation_id = Column(Integer, ForeignKey("client_quotations.id"), nullable=False, index=True)
+    recipient = Column(String(120), nullable=False)
+    subject = Column(String(255), nullable=False)
+    message = Column(Text, nullable=True)
+    delivery_status = Column(String(40), nullable=False)
+    sent_by = Column(Integer, ForeignKey("users.id"), nullable=False)
+    sent_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+
+class QuotationResponseToken(Base):
+    __tablename__ = "quotation_response_tokens"
+    id = Column(Integer, primary_key=True, index=True)
+    quotation_id = Column(Integer, ForeignKey("client_quotations.id"), nullable=False, index=True)
+    token_hash = Column(String(64), nullable=False, unique=True, index=True)
+    recipient = Column(String(120), nullable=False)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    used_at = Column(DateTime, nullable=True)
+    decision = Column(String(20), nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
 
 
 class LeadActivity(Base):
@@ -149,10 +300,154 @@ class Exhibition(Base):
     __tablename__ = "exhibitions"
 
     id = Column(Integer, primary_key=True, index=True)
+    exhibition_code = Column(String(30), unique=True, nullable=True, index=True)
     name = Column(String(120), unique=True, nullable=False, index=True)
+    industry = Column(String(100), nullable=True)
+    organizer = Column(String(150), nullable=True)
+    venue = Column(String(180), nullable=True)
+    city = Column(String(80), nullable=True)
+    country = Column(String(80), nullable=True)
+    hall_number = Column(String(50), nullable=True)
     start_date = Column(Date, nullable=False, index=True)
     end_date = Column(Date, nullable=False, index=True)
+    registration_deadline = Column(Date, nullable=True, index=True)
+    status = Column(String(30), nullable=False, default="Upcoming", index=True)
+    description = Column(Text, nullable=True)
+    is_archived = Column(Boolean, nullable=False, default=False, index=True)
+    archived_at = Column(DateTime, nullable=True)
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow, nullable=False)
     location = Column(String(180), nullable=True)
+
+
+class ExhibitionAttachment(Base):
+    __tablename__ = "exhibition_attachments"
+    id = Column(Integer, primary_key=True, index=True)
+    exhibition_id = Column(Integer, ForeignKey("exhibitions.id"), nullable=False, index=True)
+    uploaded_by = Column(Integer, ForeignKey("users.id"), nullable=False)
+    category = Column(String(30), nullable=False)
+    original_name = Column(String(255), nullable=False)
+    stored_name = Column(String(255), unique=True, nullable=False)
+    content_type = Column(String(120), nullable=False)
+    size_bytes = Column(Integer, nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+
+class ExhibitionExhibitor(Base):
+    __tablename__ = "exhibition_exhibitors"
+    id = Column(Integer, primary_key=True, index=True)
+    exhibition_id = Column(Integer, ForeignKey("exhibitions.id"), nullable=False, index=True)
+    client_id = Column(Integer, ForeignKey("clients.id"), nullable=True, index=True)
+    company_name = Column(String(150), nullable=False)
+    contact_person = Column(String(100), nullable=True)
+    email = Column(String(120), nullable=True)
+    stand_number = Column(String(50), nullable=True)
+    status = Column(String(30), nullable=False, default="Active")
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+
+class ExhibitionRegistration(Base):
+    __tablename__ = "exhibition_registrations"
+    id = Column(Integer, primary_key=True, index=True)
+    exhibition_id = Column(Integer, ForeignKey("exhibitions.id"), nullable=False, index=True)
+    client_id = Column(Integer, ForeignKey("clients.id"), nullable=True, index=True)
+    attendee_name = Column(String(100), nullable=False)
+    attendee_email = Column(String(120), nullable=False)
+    booking_reference = Column(String(40), unique=True, nullable=True, index=True)
+    status = Column(String(30), nullable=False, default="Registered")
+    registered_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+
+class BoothCategory(Base):
+    __tablename__ = "booth_categories"
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(80), unique=True, nullable=False, index=True)
+    description = Column(Text, nullable=True)
+    is_active = Column(Boolean, nullable=False, default=True)
+
+
+class Booth(Base):
+    __tablename__ = "booths"
+    __table_args__ = (UniqueConstraint("exhibition_id", "hall_number", "booth_number", name="uq_booth_exhibition_hall_number"),)
+    id = Column(Integer, primary_key=True, index=True)
+    booth_code = Column(String(30), unique=True, nullable=True, index=True)
+    exhibition_id = Column(Integer, ForeignKey("exhibitions.id"), nullable=False, index=True)
+    hall_number = Column(String(50), nullable=False)
+    booth_number = Column(String(50), nullable=False)
+    category_id = Column(Integer, ForeignKey("booth_categories.id"), nullable=False)
+    area = Column(Numeric(12, 2), nullable=False)
+    width = Column(Numeric(12, 2), nullable=False)
+    length = Column(Numeric(12, 2), nullable=False)
+    price_per_sqm = Column(Numeric(12, 2), nullable=False)
+    total_price = Column(Numeric(12, 2), nullable=False)
+    gst_rate = Column(Numeric(5, 2), nullable=False, default=18)
+    gst_amount = Column(Numeric(12, 2), nullable=False, default=0)
+    discount = Column(Numeric(12, 2), nullable=False, default=0)
+    final_price = Column(Numeric(12, 2), nullable=False)
+    availability_status = Column(String(30), nullable=False, default="Available", index=True)
+    booking_status = Column(String(30), nullable=False, default="Available", index=True)
+    assigned_client_id = Column(Integer, ForeignKey("clients.id"), nullable=True, index=True)
+    sales_executive_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    reservation_expires_at = Column(DateTime, nullable=True, index=True)
+    parent_booth_id = Column(Integer, ForeignKey("booths.id"), nullable=True)
+    is_published = Column(Boolean, nullable=False, default=True)
+    is_archived = Column(Boolean, nullable=False, default=False, index=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow, nullable=False)
+    exhibition = relationship("Exhibition")
+    category = relationship("BoothCategory")
+    assigned_client = relationship("Client")
+    sales_executive = relationship("User")
+
+
+class BoothBooking(Base):
+    __tablename__ = "booth_bookings"
+    id = Column(Integer, primary_key=True, index=True)
+    booking_code = Column(String(40), unique=True, nullable=True, index=True)
+    booth_id = Column(Integer, ForeignKey("booths.id"), nullable=False, index=True)
+    client_id = Column(Integer, ForeignKey("clients.id"), nullable=False, index=True)
+    sales_executive_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    status = Column(String(30), nullable=False, default="Reserved", index=True)
+    reserved_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    expires_at = Column(DateTime, nullable=True, index=True)
+    confirmed_at = Column(DateTime, nullable=True)
+    cancelled_at = Column(DateTime, nullable=True)
+    total_price = Column(Numeric(12, 2), nullable=False)
+    gst_amount = Column(Numeric(12, 2), nullable=False)
+    discount = Column(Numeric(12, 2), nullable=False)
+    final_price = Column(Numeric(12, 2), nullable=False)
+    quotation_id = Column(Integer, ForeignKey("client_quotations.id"), nullable=True)
+    invoice_id = Column(Integer, ForeignKey("invoices.id"), nullable=True)
+    notes = Column(Text, nullable=True)
+    booth = relationship("Booth")
+    client = relationship("Client")
+    sales_executive = relationship("User")
+
+
+class BoothAuditLog(Base):
+    __tablename__ = "booth_audit_logs"
+    id = Column(Integer, primary_key=True, index=True)
+    booth_id = Column(Integer, ForeignKey("booths.id"), nullable=False, index=True)
+    actor_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    action = Column(String(60), nullable=False)
+    details = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False, index=True)
+    actor = relationship("User")
+
+
+class BoothAttachment(Base):
+    __tablename__ = "booth_attachments"
+    id = Column(Integer, primary_key=True, index=True)
+    booth_id = Column(Integer, ForeignKey("booths.id"), nullable=True, index=True)
+    exhibition_id = Column(Integer, ForeignKey("exhibitions.id"), nullable=False, index=True)
+    uploaded_by = Column(Integer, ForeignKey("users.id"), nullable=False)
+    category = Column(String(30), nullable=False)
+    original_name = Column(String(255), nullable=False)
+    stored_name = Column(String(255), unique=True, nullable=False)
+    content_type = Column(String(120), nullable=False)
+    size_bytes = Column(Integer, nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
 
 
 class Invoice(Base):
@@ -164,23 +459,98 @@ class Invoice(Base):
     exhibition = Column(String(120), nullable=True, index=True)
     amount = Column(Numeric(12, 2), nullable=False, default=0)
     paid_amount = Column(Numeric(12, 2), nullable=False, default=0)
-    status = Column(String(30), nullable=False, default="Pending")  # Pending, Paid, Overdue
+    status = Column(String(30), nullable=False, default="Draft")
     issued_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False, index=True)
     due_at = Column(DateTime, nullable=True)
+    booth_booking_id = Column(Integer, ForeignKey("booth_bookings.id"), nullable=True, index=True)
+    quotation_id = Column(Integer, ForeignKey("client_quotations.id"), nullable=True, index=True)
+    invoice_date = Column(Date, nullable=True)
+    due_date = Column(Date, nullable=True, index=True)
+    currency = Column(String(10), nullable=False, default="INR")
+    subtotal = Column(Numeric(12, 2), nullable=False, default=0)
+    gst_rate = Column(Numeric(5, 2), nullable=False, default=18)
+    gst_amount = Column(Numeric(12, 2), nullable=False, default=0)
+    discount = Column(Numeric(12, 2), nullable=False, default=0)
+    balance_due = Column(Numeric(12, 2), nullable=False, default=0)
+    payment_terms = Column(Text, nullable=True)
+    generated_at = Column(DateTime, nullable=True)
+    sent_at = Column(DateTime, nullable=True)
+    cancelled_at = Column(DateTime, nullable=True)
 
     client = relationship("Client")
+
+
+class InvoiceLineItem(Base):
+    __tablename__ = "invoice_line_items"
+    id = Column(Integer, primary_key=True, index=True)
+    invoice_id = Column(Integer, ForeignKey("invoices.id"), nullable=False, index=True)
+    description = Column(String(255), nullable=False)
+    quantity = Column(Numeric(12, 2), nullable=False, default=1)
+    unit_price = Column(Numeric(12, 2), nullable=False, default=0)
+    gst_rate = Column(Numeric(5, 2), nullable=False, default=18)
+    line_total = Column(Numeric(12, 2), nullable=False, default=0)
+
+
+class InvoicePayment(Base):
+    __tablename__ = "invoice_payments"
+    id = Column(Integer, primary_key=True, index=True)
+    invoice_id = Column(Integer, ForeignKey("invoices.id"), nullable=False, index=True)
+    receipt_number = Column(String(60), nullable=False, unique=True, index=True)
+    amount = Column(Numeric(12, 2), nullable=False)
+    payment_method = Column(String(40), nullable=False)
+    status = Column(String(20), nullable=False, default="Paid")
+    reference = Column(String(120), nullable=True)
+    notes = Column(Text, nullable=True)
+    received_by = Column(Integer, ForeignKey("users.id"), nullable=False)
+    received_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False, index=True)
+    receiver = relationship("User")
+
+
+class InvoiceAuditLog(Base):
+    __tablename__ = "invoice_audit_logs"
+    id = Column(Integer, primary_key=True, index=True)
+    invoice_id = Column(Integer, ForeignKey("invoices.id"), nullable=False, index=True)
+    actor_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    action = Column(String(60), nullable=False)
+    details = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False, index=True)
+    actor = relationship("User")
 
 
 class SalesTask(Base):
     __tablename__ = "sales_tasks"
 
     id = Column(Integer, primary_key=True, index=True)
+    task_code = Column(String(30), unique=True, nullable=True, index=True)
     title = Column(String(180), nullable=False)
+    description = Column(Text, nullable=True)
     task_type = Column(String(30), nullable=False, default="Task")  # Follow-up, Meeting, Task
+    priority = Column(String(20), nullable=False, default="Medium", index=True)
     status = Column(String(30), nullable=False, default="Pending")  # Pending, Completed
+    start_at = Column(DateTime, nullable=True, index=True)
     due_at = Column(DateTime, nullable=False, index=True)
+    reminder_at = Column(DateTime, nullable=True, index=True)
+    reminder_sent_at = Column(DateTime, nullable=True)
+    completed_at = Column(DateTime, nullable=True)
+    lead_id = Column(Integer, ForeignKey("leads.id"), nullable=True, index=True)
+    client_id = Column(Integer, ForeignKey("clients.id"), nullable=True, index=True)
+    exhibition_id = Column(Integer, ForeignKey("exhibitions.id"), nullable=True, index=True)
     exhibition = Column(String(120), nullable=True, index=True)
     assigned_to = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow, nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
 
-    assignee = relationship("User")
+    assignee = relationship("User", foreign_keys=[assigned_to])
+    creator = relationship("User", foreign_keys=[created_by])
+
+
+class TaskAuditLog(Base):
+    __tablename__ = "task_audit_logs"
+    id = Column(Integer, primary_key=True, index=True)
+    task_id = Column(Integer, ForeignKey("sales_tasks.id"), nullable=False, index=True)
+    actor_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    action = Column(String(60), nullable=False)
+    details = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False, index=True)
+    actor = relationship("User")

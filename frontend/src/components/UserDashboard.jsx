@@ -1,6 +1,7 @@
 import { Camera, LogOut, Save, ShieldCheck, UserRound } from 'lucide-react';
 import { useState } from 'react';
 import axios from 'axios';
+import InvoiceManagement from './InvoiceManagement';
 
 const departments = ['', 'Admin', 'Sales', 'Finance', 'Design'];
 
@@ -96,6 +97,8 @@ export default function UserDashboard({ user, onLogout, onUserUpdated }) {
         <h1 style={styles.title}>Welcome, {user.name}</h1>
         <p style={styles.subtitle}>You are signed in and your account is active.</p>
 
+        {user.role === 'Finance Team' && <InvoiceManagement />}
+
         {showProfile && <section style={styles.profilePanel}>
           <div style={styles.photoColumn}>
             <div style={styles.avatar}>{photoToCrop ? <img src={photoToCrop.preview} alt="Profile crop preview" style={{ ...styles.avatarImage, transform: `scale(${cropZoom})` }} /> : photoUrl ? <img src={photoUrl} alt={`${user.name}'s profile`} style={styles.avatarImage} /> : <UserRound size={34} />}</div>
@@ -115,7 +118,7 @@ export default function UserDashboard({ user, onLogout, onUserUpdated }) {
           </form>
         </section>}
 
-        <article style={styles.card}>
+        <article style={{ ...styles.card, cursor: 'pointer' }} onClick={() => setShowProfile(true)} role="button" tabIndex={0} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') setShowProfile(true); }}>
           <div style={styles.icon}>{photoUrl ? <img src={photoUrl} alt="Profile" style={styles.smallAvatarImage} /> : <UserRound size={24} />}</div>
           <div style={styles.accountContent}>
             <h2 style={styles.cardTitle}>Account details</h2>

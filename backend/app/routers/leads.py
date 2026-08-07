@@ -88,8 +88,13 @@ def convert_won_lead(db: Session, lead: Lead, executive: User) -> Client:
         return existing
     if lead.email and db.query(Client).filter(func.lower(Client.email) == lead.email.lower()).first():
         raise HTTPException(status_code=409, detail="A client with this email already exists")
-    client = Client(company_name=lead.company_name, contact_person=lead.contact_person, email=lead.email, phone=lead.phone, status="Active", exhibition=lead.exhibition, assigned_to=executive.id, converted_from_lead_id=lead.id)
+    client = Client(company_name=lead.company_name, contact_person=lead.contact_person, email=lead.email,
+                    phone=lead.phone, industry=lead.industry, country=lead.country, city=lead.city,
+                    address=", ".join(value for value in (lead.city, lead.country) if value),
+                    status="Active", exhibition=lead.exhibition, assigned_to=lead.assigned_to or executive.id,
+                    converted_from_lead_id=lead.id)
     db.add(client); db.flush()
+    client.client_code = f"CLIENT-{client.id:06d}"
     lead.status = "Converted"
     db.add(LeadActivity(lead_id=lead.id, actor_id=executive.id, activity_type="Conversion", description=f"Won lead automatically converted to client #{client.id}"))
     audit(db, lead, executive, "converted", {"client_id": client.id, "automatic": True})
@@ -102,7 +107,11 @@ def list_leads(
     source: str | None = None, priority: str | None = None, archived: bool = False,
     executive: User = Depends(require_role(["Sales Executive"])), db: Session = Depends(get_db),
 ):
-    query = db.query(Lead).filter(or_(Lead.assigned_to == executive.id, Lead.assigned_to.is_(None)), Lead.is_archived.is_(archived))
+    query = db.query(Lead).filter(or_(Lead.assigned_to == executive.id, Lead.assigned_to.is_(None)))
+    if archived:
+        query = query.filter(Lead.is_archived.is_(True))
+    elif not search:
+        query = query.filter(Lead.is_archived.is_(False))
     if search:
         pattern = f"%{search.strip()}%"
         query = query.filter(or_(Lead.lead_code.ilike(pattern), Lead.company_name.ilike(pattern), Lead.contact_person.ilike(pattern), Lead.email.ilike(pattern), Lead.phone.ilike(pattern)))

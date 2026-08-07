@@ -66,7 +66,7 @@ def dashboard_summary(
     }
 
     today = date.today()
-    exhibition_query = db.query(Exhibition)
+    exhibition_query = db.query(Exhibition).filter(Exhibition.is_archived.is_(False))
     if start_date:
         exhibition_query = exhibition_query.filter(Exhibition.end_date >= start_date)
     if end_date:
