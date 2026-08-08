@@ -306,6 +306,7 @@ class Exhibition(Base):
     organizer = Column(String(150), nullable=True)
     venue = Column(String(180), nullable=True)
     city = Column(String(80), nullable=True)
+    state = Column(String(80), nullable=True)
     country = Column(String(80), nullable=True)
     hall_number = Column(String(50), nullable=True)
     start_date = Column(Date, nullable=False, index=True)
@@ -369,7 +370,7 @@ class BoothCategory(Base):
 
 class Booth(Base):
     __tablename__ = "booths"
-    __table_args__ = (UniqueConstraint("exhibition_id", "hall_number", "booth_number", name="uq_booth_exhibition_hall_number"),)
+    __table_args__ = (UniqueConstraint("exhibition_id", "booth_number", name="uq_booth_exhibition_number"),)
     id = Column(Integer, primary_key=True, index=True)
     booth_code = Column(String(30), unique=True, nullable=True, index=True)
     exhibition_id = Column(Integer, ForeignKey("exhibitions.id"), nullable=False, index=True)
@@ -554,3 +555,161 @@ class TaskAuditLog(Base):
     details = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False, index=True)
     actor = relationship("User")
+
+
+class BusinessDocument(Base):
+    __tablename__ = "business_documents"
+    id = Column(Integer, primary_key=True, index=True)
+    document_code = Column(String(30), unique=True, nullable=True, index=True)
+    name = Column(String(255), nullable=False, index=True)
+    document_type = Column(String(50), nullable=False, index=True)
+    description = Column(Text, nullable=True)
+    tags = Column(String(500), nullable=True)
+    related_module = Column(String(40), nullable=True, index=True)
+    related_record_id = Column(Integer, nullable=True, index=True)
+    client_id = Column(Integer, ForeignKey("clients.id"), nullable=True, index=True)
+    current_version = Column(Integer, nullable=False, default=1)
+    uploaded_by = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    is_archived = Column(Boolean, nullable=False, default=False, index=True)
+    archived_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False, index=True)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow, nullable=False)
+    uploader = relationship("User")
+    client = relationship("Client")
+
+
+class DocumentVersion(Base):
+    __tablename__ = "document_versions"
+    id = Column(Integer, primary_key=True, index=True)
+    document_id = Column(Integer, ForeignKey("business_documents.id"), nullable=False, index=True)
+    version_number = Column(Integer, nullable=False)
+    original_name = Column(String(255), nullable=False)
+    stored_name = Column(String(255), unique=True, nullable=False)
+    content_type = Column(String(120), nullable=False)
+    extension = Column(String(12), nullable=False)
+    size_bytes = Column(Integer, nullable=False)
+    uploaded_by = Column(Integer, ForeignKey("users.id"), nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False, index=True)
+    uploader = relationship("User")
+
+
+class DocumentAuditLog(Base):
+    __tablename__ = "document_audit_logs"
+    id = Column(Integer, primary_key=True, index=True)
+    document_id = Column(Integer, ForeignKey("business_documents.id"), nullable=False, index=True)
+    actor_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    action = Column(String(60), nullable=False)
+    details = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False, index=True)
+    actor = relationship("User")
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+    id = Column(Integer, primary_key=True, index=True)
+    notification_code = Column(String(30), unique=True, nullable=True, index=True)
+    notification_type = Column(String(50), nullable=False, index=True)
+    title = Column(String(180), nullable=False)
+    message = Column(Text, nullable=False)
+    recipient_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    related_module = Column(String(40), nullable=True)
+    related_record_id = Column(Integer, nullable=True)
+    action_url = Column(String(500), nullable=True)
+    idempotency_key = Column(String(255), unique=True, nullable=True, index=True)
+    is_read = Column(Boolean, nullable=False, default=False, index=True)
+    read_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False, index=True)
+    recipient = relationship("User")
+
+
+class NotificationPreference(Base):
+    __tablename__ = "notification_preferences"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, unique=True, index=True)
+    in_app_enabled = Column(Boolean, nullable=False, default=True)
+    email_enabled = Column(Boolean, nullable=False, default=True)
+    sms_enabled = Column(Boolean, nullable=False, default=False)
+    enabled_types = Column(Text, nullable=True)
+    reminder_lead_minutes = Column(Integer, nullable=False, default=30)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow, nullable=False)
+    user = relationship("User")
+
+
+class NotificationDeliveryAttempt(Base):
+    __tablename__ = "notification_delivery_attempts"
+    id = Column(Integer, primary_key=True, index=True)
+    notification_id = Column(Integer, ForeignKey("notifications.id"), nullable=False, index=True)
+    channel = Column(String(20), nullable=False)
+    status = Column(String(20), nullable=False, index=True)
+    error = Column(Text, nullable=True)
+    attempted_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False, index=True)
+    delivered_at = Column(DateTime, nullable=True)
+
+
+class CommunicationTemplate(Base):
+    __tablename__ = "communication_templates"
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(120), nullable=False, unique=True, index=True)
+    channel = Column(String(20), nullable=False, index=True)
+    message_type = Column(String(50), nullable=False, index=True)
+    subject_template = Column(String(255), nullable=True)
+    body_template = Column(Text, nullable=False)
+    is_active = Column(Boolean, nullable=False, default=True)
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow, nullable=False)
+
+
+class OutboundCommunication(Base):
+    __tablename__ = "outbound_communications"
+    id = Column(Integer, primary_key=True, index=True)
+    communication_code = Column(String(40), unique=True, nullable=True, index=True)
+    channel = Column(String(20), nullable=False, index=True)
+    message_type = Column(String(50), nullable=False, index=True)
+    recipient_name = Column(String(150), nullable=True)
+    recipient_address = Column(String(255), nullable=False, index=True)
+    subject = Column(String(255), nullable=True)
+    body = Column(Text, nullable=False)
+    status = Column(String(20), nullable=False, default="Draft", index=True)
+    related_module = Column(String(40), nullable=True, index=True)
+    related_record_id = Column(Integer, nullable=True, index=True)
+    client_id = Column(Integer, ForeignKey("clients.id"), nullable=True, index=True)
+    document_id = Column(Integer, ForeignKey("business_documents.id"), nullable=True)
+    scheduled_at = Column(DateTime, nullable=True, index=True)
+    event_start_at = Column(DateTime, nullable=True)
+    event_end_at = Column(DateTime, nullable=True)
+    queued_at = Column(DateTime, nullable=True)
+    sent_at = Column(DateTime, nullable=True)
+    delivered_at = Column(DateTime, nullable=True)
+    read_at = Column(DateTime, nullable=True)
+    failed_at = Column(DateTime, nullable=True)
+    provider_message_id = Column(String(255), nullable=True, index=True)
+    error = Column(Text, nullable=True)
+    retry_count = Column(Integer, nullable=False, default=0)
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False, index=True)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow, nullable=False)
+    sender = relationship("User")
+    client = relationship("Client")
+
+
+class CommunicationDeliveryLog(Base):
+    __tablename__ = "communication_delivery_logs"
+    id = Column(Integer, primary_key=True, index=True)
+    communication_id = Column(Integer, ForeignKey("outbound_communications.id"), nullable=False, index=True)
+    status = Column(String(20), nullable=False)
+    provider_response = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False, index=True)
+
+
+class SecureDocumentLink(Base):
+    __tablename__ = "secure_document_links"
+    id = Column(Integer, primary_key=True, index=True)
+    token_hash = Column(String(64), unique=True, nullable=False, index=True)
+    document_id = Column(Integer, ForeignKey("business_documents.id"), nullable=False, index=True)
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=False)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    max_downloads = Column(Integer, nullable=False, default=5)
+    download_count = Column(Integer, nullable=False, default=0)
+    revoked_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)

@@ -1,0 +1,70 @@
+.booth-help {
+  margin: 0.35rem 0 0.8rem;
+  color: #64748b;
+  font-size: 0.9rem;
+  line-height: 1.45;
+}
+
+.booth-attachment-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 1rem;
+  margin-top: 1rem;
+}
+
+.booth-attachment-card {
+  overflow: hidden;
+  border: 1px solid #dbe5f2;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.booth-attachment-card img,
+.booth-attachment-card object {
+  display: block;
+  width: 100%;
+  height: 190px;
+  object-fit: cover;
+  border: 0;
+  background: #f1f5f9;
+}
+
+.booth-attachment-card > div {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.35rem;
+  padding: 0.85rem;
+}
+
+.booth-attachment-card small {
+  color: #64748b;
+  font-size: 11px;
+}
+
+.booth-attachment-card button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.35rem;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: #2563eb;
+  color: #fff;
+  cursor: pointer;
+}
+
+.attachment-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.booth-attachment-card .remove-attachment {
+  background: #dc2626;
+}
+
+@media (max-width: 520px) {
+  .booth-attachment-grid { grid-template-columns: 1fr; }
+}

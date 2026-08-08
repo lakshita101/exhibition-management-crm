@@ -99,7 +99,7 @@ def apply_compatibility_migrations():
         exhibition_additions = {
             "exhibition_code": "VARCHAR(30)", "industry": "VARCHAR(100)",
             "organizer": "VARCHAR(150)", "venue": "VARCHAR(180)", "city": "VARCHAR(80)",
-            "country": "VARCHAR(80)", "hall_number": "VARCHAR(50)",
+            "state": "VARCHAR(80)", "country": "VARCHAR(80)", "hall_number": "VARCHAR(50)",
             "registration_deadline": "DATE", "status": "VARCHAR(30) NOT NULL DEFAULT 'Upcoming'",
             "description": "TEXT", "is_archived": "BOOLEAN NOT NULL DEFAULT 0",
             "archived_at": "DATETIME", "created_by": "INTEGER", "created_at": "DATETIME",
@@ -113,6 +113,31 @@ def apply_compatibility_migrations():
             connection.execute(text("UPDATE exhibitions SET created_at = CURRENT_TIMESTAMP WHERE created_at IS NULL"))
             connection.execute(text("UPDATE exhibitions SET updated_at = CURRENT_TIMESTAMP WHERE updated_at IS NULL"))
             connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_exhibitions_exhibition_code ON exhibitions (exhibition_code)"))
+        booth_columns = {column["name"] for column in inspector.get_columns("booths")} if "booths" in table_names else set()
+        if booth_columns:
+            # Preserve every existing record while making conflicting booth numbers
+            # visibly unique before enforcing the SRS constraint.
+            connection.execute(text("UPDATE booths SET booth_number = trim(booth_number)"))
+            connection.execute(text("""
+                UPDATE booths
+                SET booth_number = booth_number || '-DUP-' || id
+                WHERE id IN (
+                    SELECT duplicate.id
+                    FROM booths AS duplicate
+                    WHERE EXISTS (
+                        SELECT 1 FROM booths AS original
+                        WHERE original.exhibition_id = duplicate.exhibition_id
+                          AND lower(trim(original.booth_number)) = lower(trim(duplicate.booth_number))
+                          AND original.id < duplicate.id
+                    )
+                )
+            """))
+            connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_booth_exhibition_number ON booths (exhibition_id, booth_number COLLATE NOCASE)"))
+            connection.execute(text("""
+                UPDATE booths
+                SET gst_amount = ROUND(total_price * gst_rate / 100.0, 2),
+                    final_price = ROUND(total_price + (total_price * gst_rate / 100.0) - discount, 2)
+            """))
         quotation_columns = {column["name"] for column in inspector.get_columns("client_quotations")} if "client_quotations" in table_names else set()
         if quotation_columns and "booth_booking_id" not in quotation_columns:
             connection.execute(text("ALTER TABLE client_quotations ADD COLUMN booth_booking_id INTEGER"))
@@ -161,3 +186,7 @@ def apply_compatibility_migrations():
             connection.execute(text("UPDATE sales_tasks SET created_by = assigned_to WHERE created_by IS NULL"))
             connection.execute(text("UPDATE sales_tasks SET updated_at = created_at WHERE updated_at IS NULL"))
             connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_sales_tasks_task_code ON sales_tasks (task_code)"))
+        communication_columns = {column["name"] for column in inspector.get_columns("outbound_communications")} if "outbound_communications" in table_names else set()
+        for column_name in ("event_start_at", "event_end_at"):
+            if communication_columns and column_name not in communication_columns:
+                connection.execute(text(f"ALTER TABLE outbound_communications ADD COLUMN {column_name} DATETIME"))

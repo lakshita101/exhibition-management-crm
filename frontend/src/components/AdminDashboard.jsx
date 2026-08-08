@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import {
   BarChart3,
-  Bell,
   ClipboardCheck,
+  FolderLock,
   ChevronDown,
   LayoutDashboard,
   LogOut,
   Menu,
+  MessagesSquare,
   ReceiptText,
   Settings,
   ShieldCheck,
@@ -19,12 +20,17 @@ import UserManagement from './UserManagement';
 import ManagerProfile from './ManagerProfile';
 import InvoiceManagement from './InvoiceManagement';
 import TaskCalendar from './TaskCalendar';
+import DocumentManagement from './DocumentManagement';
+import NotificationCenter from './NotificationCenter';
+import CommunicationManagement from './CommunicationManagement';
 
 const navigation = [
   { label: 'Overview', icon: LayoutDashboard, active: true },
   { label: 'Users', icon: Users },
   { label: 'Invoices', icon: ReceiptText },
   { label: 'Tasks & calendar', icon: ClipboardCheck },
+  { label: 'Documents', icon: FolderLock },
+  { label: 'Communications', icon: MessagesSquare },
   { label: 'Roles & permissions', icon: ShieldCheck },
   { label: 'Reports', icon: BarChart3 },
   { label: 'Settings', icon: Settings },
@@ -78,12 +84,12 @@ export default function AdminDashboard({ user, onLogout, onUserUpdated }) {
             <h1 style={styles.title}>Good morning, {user?.name?.split(' ')[0] || 'Admin'}</h1>
           </div>
           <div style={styles.profileArea}>
-            <button style={styles.notification} aria-label="Notifications"><Bell size={20} /><span style={styles.badge}>3</span></button>
+            <NotificationCenter />
             <button onClick={() => setView('My profile')} style={styles.profileButton} aria-label="Open profile"><div style={styles.avatar}>{user?.name?.charAt(0) || 'A'}</div><span style={styles.profileName}>{user?.name || 'Admin User'}</span><ChevronDown size={17} /></button>
           </div>
         </header>
 
-        {view === 'Users' ? <UserManagement /> : view === 'Invoices' ? <InvoiceManagement user={user} /> : view === 'Tasks & calendar' ? <TaskCalendar user={user} /> : view === 'My profile' ? <ManagerProfile user={user} onUserUpdated={onUserUpdated} /> : <>
+        {view === 'Users' ? <UserManagement /> : view === 'Invoices' ? <InvoiceManagement user={user} /> : view === 'Tasks & calendar' ? <TaskCalendar user={user} /> : view === 'Documents' ? <DocumentManagement /> : view === 'Communications' ? <CommunicationManagement /> : view === 'My profile' ? <ManagerProfile user={user} onUserUpdated={onUserUpdated} /> : <>
         <section style={styles.notice}><ShieldCheck size={20} /><span>{status}</span></section>
         <section style={styles.cards}>
           <Metric label="Total users" value="1,248" detail="+12% this month" tone="#2563eb" />

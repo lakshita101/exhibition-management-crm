@@ -36,7 +36,7 @@ def dashboard_summary(
     if start_date and end_date and start_date > end_date:
         raise HTTPException(status_code=422, detail="Start date must be on or before end date")
 
-    lead_query = apply_filters(db.query(Lead), Lead, start_date, end_date, exhibition)
+    lead_query = apply_filters(db.query(Lead).filter(Lead.is_archived.is_(False)), Lead, start_date, end_date, exhibition)
     lead_totals = lead_query.with_entities(
         func.count(Lead.id),
         func.sum(case((Lead.status.in_(ACTIVE_LEAD_STATUSES), 1), else_=0)),
@@ -52,7 +52,7 @@ def dashboard_summary(
         "converted_leads": lead_totals[4] or 0,
     }
 
-    client_query = apply_filters(db.query(Client), Client, start_date, end_date, exhibition)
+    client_query = apply_filters(db.query(Client).filter(Client.is_archived.is_(False)), Client, start_date, end_date, exhibition)
     client_totals = client_query.with_entities(
         func.count(Client.id),
         func.sum(case((Client.status == "Active", 1), else_=0)),

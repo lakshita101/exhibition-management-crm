@@ -10,8 +10,10 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import require_role
-from app.models import (Client, ClientQuotation, Invoice, InvoiceAuditLog,
-                        InvoiceLineItem, InvoicePayment, QuotationLineItem, User)
+from app.routers.notifications import create_notification
+from app.models import (Booth, BoothAuditLog, BoothBooking, Client, ClientQuotation,
+                        Invoice, InvoiceAuditLog, InvoiceLineItem, InvoicePayment,
+                        QuotationLineItem, User)
 
 router = APIRouter(prefix="/api/invoices", tags=["Invoice Management"])
 ROLES = ["Sales Executive", "Sales Manager", "Finance Team", "Administrator"]
@@ -72,6 +74,36 @@ def get_invoice(db, invoice_id, user):
 
 def audit(db, invoice, user, action, details=None):
     db.add(InvoiceAuditLog(invoice_id=invoice.id, actor_id=user.id, action=action, details=details))
+
+
+def sync_booth_from_payment(db, invoice, user):
+    """Drive linked booth status exclusively from Module 9 payment records."""
+    if not invoice.booth_booking_id:
+        return
+    booking = db.query(BoothBooking).filter_by(id=invoice.booth_booking_id).first()
+    if not booking or booking.status in {"Cancelled", "Expired", "Completed"}:
+        return
+    booth = db.query(Booth).filter_by(id=booking.booth_id).first()
+    if not booth:
+        return
+    if money(invoice.balance_due) == 0 and money(invoice.amount) > 0:
+        booking.status = "Confirmed"
+        booking.confirmed_at = booking.confirmed_at or datetime.utcnow()
+        booking.expires_at = None
+        booth.booking_status = "Confirmed"
+        booth.availability_status = "Confirmed"
+        booth.reservation_expires_at = None
+        action = "booking_confirmed_from_payment"
+        create_notification(db, booking.sales_executive_id, "Booking Confirmed", f"Booking confirmed: {booking.booking_code}",
+                            f"Booth {booth.booth_number} for {booking.client.company_name} was confirmed after full payment.",
+                            "Booth", booth.id, "/booths", f"booking-confirmed:{booking.id}")
+    else:
+        booking.status = "Payment Pending"
+        booth.booking_status = "Payment Pending"
+        booth.availability_status = "Reserved"
+        action = "partial_payment_recorded"
+    details = f'{{"invoice":"{invoice.invoice_number}","paid":"{invoice.paid_amount}","balance":"{invoice.balance_due}"}}'
+    db.add(BoothAuditLog(booth_id=booth.id, actor_id=user.id, action=action, details=details))
 
 
 def calculate(lines, discount):
@@ -241,6 +273,7 @@ def record_payment(invoice_id: int, payload: PaymentPayload, user: User = Depend
         payment_method=payload.payment_method, status="Paid", reference=payload.reference, notes=payload.notes, received_by=user.id)
     db.add(payment); db.flush(); payment.receipt_number = f"RCT-{datetime.utcnow().year}-{payment.id:06d}"
     invoice.paid_amount = money(invoice.paid_amount) + payment.amount; refresh_status(invoice)
+    sync_booth_from_payment(db, invoice, user)
     audit(db, invoice, user, "payment_recorded", f"{payment.receipt_number}: {payment.amount} via {payload.payment_method}")
     db.commit(); db.refresh(payment)
     return {"invoice": serialize(db, invoice, True), "receipt_number": payment.receipt_number}

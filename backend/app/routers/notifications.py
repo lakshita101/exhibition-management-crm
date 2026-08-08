@@ -1,0 +1,163 @@
+import json
+import os
+import smtplib
+from datetime import date, datetime, timedelta
+from email.message import EmailMessage
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from app.database import get_db
+from app.dependencies import get_current_user
+from app.models import (Exhibition, Invoice, Notification, NotificationDeliveryAttempt,
+                        NotificationPreference, SalesTask, User)
+
+router = APIRouter(prefix="/api/notifications", tags=["Notification Center"])
+TYPES = ["New Lead Assigned", "Task Reminder", "Meeting Reminder", "Payment Due", "Quotation Approved",
+         "Booking Confirmed", "Exhibition Reminder", "System Alert"]
+
+
+class PreferencePayload(BaseModel):
+    in_app_enabled: bool = True
+    email_enabled: bool = True
+    sms_enabled: bool = False
+    enabled_types: list[str] = Field(default_factory=lambda: TYPES.copy())
+    reminder_lead_minutes: int = Field(default=30, ge=0, le=10080)
+
+
+def preference(db, user_id):
+    row = db.query(NotificationPreference).filter_by(user_id=user_id).first()
+    if not row:
+        row = NotificationPreference(user_id=user_id, enabled_types=json.dumps(TYPES)); db.add(row); db.flush()
+    return row
+
+
+def enabled(row, notification_type):
+    try: values = json.loads(row.enabled_types) if row.enabled_types else TYPES
+    except json.JSONDecodeError: values = TYPES
+    return notification_type in values
+
+
+def send_email(user, notification):
+    host = os.getenv("SMTP_HOST"); sender = os.getenv("SMTP_FROM_EMAIL") or os.getenv("SMTP_USERNAME")
+    if not host or not sender or not user.email: raise RuntimeError("SMTP is not configured")
+    message = EmailMessage(); message["From"] = sender; message["To"] = user.email; message["Subject"] = notification.title
+    message.set_content(f"{notification.message}\n\nOpen Globesctive CRM to view the related record.")
+    use_ssl = os.getenv("SMTP_USE_SSL", "false").lower() == "true"
+    client = smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
+    with client(host, int(os.getenv("SMTP_PORT", "587")), timeout=20) as server:
+        if not use_ssl and os.getenv("SMTP_USE_TLS", "true").lower() == "true": server.starttls()
+        if os.getenv("SMTP_USERNAME"): server.login(os.getenv("SMTP_USERNAME"), os.getenv("SMTP_PASSWORD") or "")
+        server.send_message(message)
+
+
+def create_notification(db, recipient_id, notification_type, title, message, related_module=None, related_record_id=None,
+                        action_url=None, idempotency_key=None, deliver_email=True):
+    if not recipient_id: return None
+    if notification_type not in TYPES: raise ValueError(f"Unsupported notification type: {notification_type}")
+    if idempotency_key:
+        existing = db.query(Notification).filter_by(idempotency_key=idempotency_key).first()
+        if existing: return existing
+    pref = preference(db, recipient_id)
+    if not enabled(pref, notification_type): return None
+    row = Notification(notification_type=notification_type, title=title, message=message, recipient_id=recipient_id,
+                       related_module=related_module, related_record_id=related_record_id, action_url=action_url,
+                       idempotency_key=idempotency_key)
+    db.add(row); db.flush(); row.notification_code = f"NOTIF-{row.id:06d}"
+    if deliver_email and pref.email_enabled:
+        db.add(NotificationDeliveryAttempt(notification_id=row.id, channel="Email", status="Pending"))
+    return row
+
+
+def serialize(row):
+    return {"id": row.id, "notification_id": row.notification_code, "type": row.notification_type, "title": row.title,
+            "message": row.message, "related_module": row.related_module, "related_record_id": row.related_record_id,
+            "action_url": row.action_url, "is_read": row.is_read, "read_at": row.read_at, "created_at": row.created_at}
+
+
+@router.get("")
+def list_notifications(unread_only: bool = False, notification_type: str | None = None, limit: int = Query(50, ge=1, le=200),
+                       user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    pref = preference(db, user.id)
+    if not pref.in_app_enabled:
+        db.commit(); return {"unread_count": 0, "items": []}
+    query = db.query(Notification).filter_by(recipient_id=user.id)
+    if unread_only: query = query.filter(Notification.is_read.is_(False))
+    if notification_type: query = query.filter(Notification.notification_type == notification_type)
+    rows = query.order_by(Notification.created_at.desc()).limit(limit).all()
+    unread = db.query(Notification).filter_by(recipient_id=user.id, is_read=False).count()
+    return {"unread_count": unread, "items": [serialize(x) for x in rows]}
+
+
+@router.post("/{notification_id}/read")
+def mark_read(notification_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    row = db.query(Notification).filter_by(id=notification_id, recipient_id=user.id).first()
+    if not row: raise HTTPException(status_code=404, detail="Notification not found")
+    row.is_read = True; row.read_at = datetime.utcnow(); db.commit(); return serialize(row)
+
+
+@router.post("/read-all")
+def read_all(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    db.query(Notification).filter_by(recipient_id=user.id, is_read=False).update({Notification.is_read: True, Notification.read_at: datetime.utcnow()})
+    db.commit(); return {"message": "All notifications marked as read"}
+
+
+@router.get("/preferences")
+def get_preferences(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    row = preference(db, user.id); db.commit()
+    try: selected = json.loads(row.enabled_types) if row.enabled_types else TYPES
+    except json.JSONDecodeError: selected = TYPES
+    return {"types": TYPES, "in_app_enabled": row.in_app_enabled, "email_enabled": row.email_enabled,
+            "sms_enabled": row.sms_enabled, "sms_available": False, "enabled_types": selected,
+            "reminder_lead_minutes": row.reminder_lead_minutes}
+
+
+@router.put("/preferences")
+def save_preferences(payload: PreferencePayload, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    invalid = set(payload.enabled_types) - set(TYPES)
+    if invalid: raise HTTPException(status_code=422, detail="Invalid notification type")
+    if payload.sms_enabled: raise HTTPException(status_code=422, detail="SMS delivery is not configured")
+    row = preference(db, user.id); row.in_app_enabled = payload.in_app_enabled; row.email_enabled = payload.email_enabled
+    row.sms_enabled = False; row.enabled_types = json.dumps(payload.enabled_types); row.reminder_lead_minutes = payload.reminder_lead_minutes
+    row.updated_at = datetime.utcnow(); db.commit(); return get_preferences(user, db)
+
+
+def process_scheduled_notifications(db):
+    now = datetime.utcnow(); today = date.today()
+    for task in db.query(SalesTask).filter(SalesTask.status == "Pending", SalesTask.reminder_at.isnot(None), SalesTask.reminder_at <= now).all():
+        if not task.assigned_to: continue
+        kind = "Meeting Reminder" if task.task_type == "Meeting" else "Task Reminder"
+        create_notification(db, task.assigned_to, kind, f"{task.task_type}: {task.title}",
+                            f"This task is due {task.due_at.strftime('%b %d, %Y at %I:%M %p')} UTC.", "Task", task.id,
+                            "/tasks", f"task-reminder:{task.id}:{task.reminder_at.isoformat()}")
+        task.reminder_sent_at = task.reminder_sent_at or now
+    for invoice in db.query(Invoice).filter(Invoice.due_date <= today, Invoice.balance_due > 0).all():
+        recipients = db.query(User).filter(User.is_active.is_(True), User.role.has(name="Finance Team")).all()
+        for user in recipients:
+            create_notification(db, user.id, "Payment Due", f"Payment due: {invoice.invoice_number}",
+                                f"Outstanding balance {invoice.currency} {float(invoice.balance_due):,.2f} is due for {invoice.client.company_name if invoice.client else 'a client'}.",
+                                "Invoice", invoice.id, "/invoices", f"payment-due:{invoice.id}:{invoice.due_date}:{user.id}")
+    reminder_date = today + timedelta(days=7)
+    for exhibition in db.query(Exhibition).filter(Exhibition.start_date >= today, Exhibition.start_date <= reminder_date, Exhibition.is_archived.is_(False)).all():
+        recipients = db.query(User).filter(User.is_active.is_(True), User.role.has(name="Sales Executive")).all()
+        for user in recipients:
+            create_notification(db, user.id, "Exhibition Reminder", f"Exhibition approaching: {exhibition.name}",
+                                f"{exhibition.name} starts on {exhibition.start_date} at {exhibition.venue or 'the configured venue'}.",
+                                "Exhibition", exhibition.id, "/exhibitions", f"exhibition-reminder:{exhibition.id}:{user.id}")
+    db.commit()
+    dispatch_pending_emails(db)
+
+
+def dispatch_pending_emails(db):
+    attempts = db.query(NotificationDeliveryAttempt).filter_by(channel="Email", status="Pending").limit(50).all()
+    for attempt in attempts:
+        notification = db.query(Notification).filter_by(id=attempt.notification_id).first()
+        user = db.query(User).filter_by(id=notification.recipient_id).first() if notification else None
+        try:
+            if not notification or not user: raise RuntimeError("Notification recipient no longer exists")
+            send_email(user, notification); attempt.status = "Delivered"; attempt.delivered_at = datetime.utcnow()
+        except Exception as exc:
+            attempt.status = "Failed"; attempt.error = str(exc)[:500]
+        attempt.attempted_at = datetime.utcnow()
+    if attempts: db.commit()
