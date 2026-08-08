@@ -7,13 +7,14 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import require_role
+from app.routers.notifications import create_notification
 from app.models import (Booth, BoothAttachment, BoothAuditLog, BoothBooking, BoothCategory,
                         Client, ClientQuotation, Exhibition, Invoice, QuotationLineItem,
                         QuotationStatusHistory, User)
@@ -40,10 +41,17 @@ class BoothPayload(BaseModel):
     discount: Decimal = Field(default=Decimal("0"), ge=0)
     is_published: bool = True
 
+    @field_validator("hall_number", "booth_number")
+    @classmethod
+    def normalize_identifiers(cls, value):
+        return value.strip()
+
     @model_validator(mode="after")
     def discount_is_valid(self):
-        if self.discount > self.area * self.price_per_sqm:
-            raise ValueError("Discount cannot exceed total price")
+        subtotal = self.area * self.price_per_sqm
+        gst = subtotal * self.gst_rate / Decimal("100")
+        if self.discount > subtotal + gst:
+            raise ValueError("Discount cannot exceed the GST-inclusive price")
         return self
 
 
@@ -69,10 +77,6 @@ class ReservePayload(BaseModel):
     notes: str | None = None
 
 
-class ConfirmPayload(BaseModel):
-    payment_received: Decimal = Field(ge=0)
-
-
 class ReassignPayload(BaseModel):
     client_id: int
     sales_executive_id: int
@@ -82,12 +86,22 @@ class MergePayload(BaseModel):
     booth_ids: list[int] = Field(min_length=2)
     booth_number: str = Field(min_length=1)
 
+    @field_validator("booth_number")
+    @classmethod
+    def normalize_booth_number(cls, value):
+        return value.strip()
+
 
 class SplitPart(BaseModel):
     booth_number: str = Field(min_length=1)
     area: Decimal = Field(gt=0)
     width: Decimal = Field(gt=0)
     length: Decimal = Field(gt=0)
+
+    @field_validator("booth_number")
+    @classmethod
+    def normalize_booth_number(cls, value):
+        return value.strip()
 
 
 class SplitPayload(BaseModel):
@@ -100,9 +114,9 @@ def money(value):
 
 def pricing(area, rate, discount, gst_rate):
     total = money(Decimal(area) * Decimal(rate)); discount = money(discount)
-    if discount > total: raise HTTPException(status_code=422, detail="Discount cannot exceed total price")
-    gst = money((total - discount) * Decimal(gst_rate) / Decimal("100"))
-    return total, gst, money(total - discount + gst)
+    gst = money(total * Decimal(gst_rate) / Decimal("100"))
+    if discount > total + gst: raise HTTPException(status_code=422, detail="Discount cannot exceed the GST-inclusive price")
+    return total, gst, money(total + gst - discount)
 
 
 def seed_categories(db: Session):
@@ -227,11 +241,13 @@ def list_booths(search: str | None = None, exhibition_id: int | None = None, hal
 def create_booth(payload: BoothPayload, manager: User = Depends(require_role(MANAGERS)), db: Session = Depends(get_db)):
     if not db.query(Exhibition).filter_by(id=payload.exhibition_id).first(): raise HTTPException(status_code=404, detail="Exhibition not found")
     if not db.query(BoothCategory).filter_by(id=payload.category_id).first(): raise HTTPException(status_code=404, detail="Booth category not found")
+    duplicate = db.query(Booth).filter(Booth.exhibition_id == payload.exhibition_id, Booth.booth_number.ilike(payload.booth_number.strip())).first()
+    if duplicate: raise HTTPException(status_code=409, detail="Booth number already exists in this exhibition")
     total,gst,final=pricing(payload.area,payload.price_per_sqm,payload.discount,payload.gst_rate)
     booth=Booth(**payload.model_dump(),total_price=total,gst_amount=gst,final_price=final,availability_status="Available",booking_status="Available")
     db.add(booth)
     try: db.flush()
-    except IntegrityError: db.rollback(); raise HTTPException(status_code=409, detail="Booth number already exists in this exhibition and hall")
+    except IntegrityError: db.rollback(); raise HTTPException(status_code=409, detail="Booth number already exists in this exhibition")
     booth.booth_code=f"BOOTH-{booth.id:06d}"; audit(db,booth,manager,"created",payload.model_dump()); db.commit(); db.refresh(booth); return serialize(booth)
 
 
@@ -249,7 +265,7 @@ def booth_detail(booth_id: int, user: User = Depends(require_role(ROLES)), db: S
     normalize_booking_timestamps(db); expire_reservations(db); booth=get_booth(db,booth_id); result=serialize(booth)
     result["bookings"]=[{"id":row.id,"booking_id":row.booking_code,"client":row.client.company_name,"sales_executive":row.sales_executive.name,"status":row.status,"reserved_at":utc_iso(row.reserved_at),"expires_at":utc_iso(row.expires_at),"final_price":float(row.final_price),"quotation_id":row.quotation_id,"invoice_id":row.invoice_id} for row in db.query(BoothBooking).filter_by(booth_id=booth.id).order_by(BoothBooking.reserved_at.desc()).all()]
     result["history"]=[{"id":row.id,"action":row.action,"details":json.loads(row.details) if row.details else None,"actor":row.actor.name,"created_at":utc_iso(row.created_at)} for row in db.query(BoothAuditLog).filter_by(booth_id=booth.id).order_by(BoothAuditLog.created_at.desc()).all()]
-    result["attachments"]=[{"id":row.id,"name":row.original_name,"category":row.category,"created_at":row.created_at} for row in db.query(BoothAttachment).filter_by(booth_id=booth.id).order_by(BoothAttachment.created_at.desc()).all()]
+    result["attachments"]=[{"id":row.id,"name":row.original_name,"category":row.category,"content_type":row.content_type,"created_at":row.created_at} for row in db.query(BoothAttachment).filter_by(booth_id=booth.id).order_by(BoothAttachment.created_at.desc()).all()]
     return result
 
 
@@ -258,11 +274,13 @@ def update_booth(booth_id: int,payload:BoothPayload,user:User=Depends(require_ro
     booth=get_booth(db,booth_id)
     protected=booth.booking_status in {"Confirmed","Occupied","Completed"}
     if protected and user.role.name!="Administrator": raise HTTPException(status_code=403,detail="Confirmed bookings require Administrator approval")
+    duplicate = db.query(Booth).filter(Booth.exhibition_id == payload.exhibition_id, Booth.booth_number.ilike(payload.booth_number.strip()), Booth.id != booth.id).first()
+    if duplicate: raise HTTPException(status_code=409, detail="Booth number already exists in this exhibition")
     total,gst,final=pricing(payload.area,payload.price_per_sqm,payload.discount,payload.gst_rate); before=serialize(booth)
     for key,value in payload.model_dump().items(): setattr(booth,key,value)
     booth.total_price=total;booth.gst_amount=gst;booth.final_price=final
     try: audit(db,booth,user,"administrator_override" if protected else "updated",{"before":before,"after":payload.model_dump(),"approval":"Administrator role verified" if protected else None});db.commit();db.refresh(booth)
-    except IntegrityError: db.rollback();raise HTTPException(status_code=409,detail="Booth number already exists in this exhibition and hall")
+    except IntegrityError: db.rollback();raise HTTPException(status_code=409,detail="Booth number already exists in this exhibition")
     return serialize(booth)
 
 
@@ -286,16 +304,6 @@ def reserve_booth(booth_id:int,payload:ReservePayload,executive:User=Depends(req
     db.add(QuotationStatusHistory(quotation_id=quote.id,actor_id=executive.id,status="Pending Approval",comments="Automatically generated from booth reservation and submitted for manager approval"))
     invoice=Invoice(invoice_number=f"INV-BOOTH-{booking.id:06d}",client_id=client.id,exhibition=booth.exhibition.name,amount=final,paid_amount=0,status="Draft",due_at=expires,booth_booking_id=booking.id);db.add(invoice);db.flush();booking.quotation_id=quote.id;booking.invoice_id=invoice.id
     db.refresh(booth);audit(db,booth,executive,"reserved",{"booking":booking.booking_code,"client":client.company_name,"expires_at":expires,"quotation":quote.quotation_number,"invoice":invoice.invoice_number});db.commit();db.refresh(booth);return serialize(booth)
-
-
-@router.post("/{booth_id}/confirm")
-def confirm_booking(booth_id:int,payload:ConfirmPayload,user:User=Depends(require_role(MANAGERS)),db:Session=Depends(get_db)):
-    booth=get_booth(db,booth_id);booking=db.query(BoothBooking).filter(BoothBooking.booth_id==booth.id,BoothBooking.status.in_(["Reserved","Payment Pending","Booked"])).order_by(BoothBooking.id.desc()).first()
-    if not booking: raise HTTPException(status_code=409,detail="No active reservation exists")
-    invoice=db.query(Invoice).filter_by(id=booking.invoice_id).first();invoice.paid_amount=money(payload.payment_received)
-    if invoice.paid_amount<invoice.amount: invoice.status="Pending";booking.status="Payment Pending";booth.booking_status="Payment Pending";booth.availability_status="Reserved";action="payment_recorded"
-    else: invoice.paid_amount=invoice.amount;invoice.status="Paid";booking.status="Confirmed";booking.confirmed_at=datetime.utcnow();booth.booking_status="Confirmed";booth.availability_status="Confirmed";booth.reservation_expires_at=None;action="booking_confirmed"
-    audit(db,booth,user,action,{"paid":invoice.paid_amount,"invoice":invoice.invoice_number});db.commit();db.refresh(booth);return serialize(booth)
 
 
 @router.post("/{booth_id}/cancel")
@@ -363,13 +371,13 @@ def split_booth(booth_id:int,payload:SplitPayload,user:User=Depends(require_role
 
 
 @router.post("/{booth_id}/attachments",status_code=status.HTTP_201_CREATED)
-async def upload_attachment(booth_id:int,category:str=Query(pattern="^(Booth Image|Floor Plan)$"),attachment:UploadFile=File(...),user:User=Depends(require_role(MANAGERS)),db:Session=Depends(get_db)):
+async def upload_attachment(booth_id:int,category:str=Query(pattern="^(Booth Image|Floor Plan|Brochure)$"),attachment:UploadFile=File(...),user:User=Depends(require_role(MANAGERS)),db:Session=Depends(get_db)):
     booth=get_booth(db,booth_id)
     if attachment.content_type not in ALLOWED: raise HTTPException(status_code=415,detail="Use PDF, JPG, PNG, or WebP files")
     content=await attachment.read()
     if not content or len(content)>10*1024*1024: raise HTTPException(status_code=413,detail="File must be between 1 byte and 10 MB")
     FILES.mkdir(parents=True,exist_ok=True);suffix=Path(attachment.filename or "file").suffix.lower();stored=f"{booth.id}-{uuid.uuid4().hex}{suffix}";(FILES/stored).write_bytes(content)
-    row=BoothAttachment(booth_id=booth.id,exhibition_id=booth.exhibition_id,uploaded_by=user.id,category=category,original_name=Path(attachment.filename or "file").name,stored_name=stored,content_type=attachment.content_type,size_bytes=len(content));db.add(row);audit(db,booth,user,"attachment_uploaded",{"category":category,"name":row.original_name});db.commit();db.refresh(row);return {"id":row.id,"name":row.original_name,"category":row.category}
+    row=BoothAttachment(booth_id=booth.id,exhibition_id=booth.exhibition_id,uploaded_by=user.id,category=category,original_name=Path(attachment.filename or "file").name,stored_name=stored,content_type=attachment.content_type,size_bytes=len(content));db.add(row);audit(db,booth,user,"attachment_uploaded",{"category":category,"name":row.original_name});db.commit();db.refresh(row);return {"id":row.id,"name":row.original_name,"category":row.category,"content_type":row.content_type}
 
 
 @router.get("/{booth_id}/attachments/{attachment_id}/download")
@@ -377,3 +385,13 @@ def download_attachment(booth_id:int,attachment_id:int,user:User=Depends(require
     get_booth(db,booth_id);row=db.query(BoothAttachment).filter_by(id=attachment_id,booth_id=booth_id).first()
     if not row or not (FILES/row.stored_name).exists(): raise HTTPException(status_code=404,detail="File not found")
     return FileResponse(FILES/row.stored_name,media_type=row.content_type,filename=row.original_name)
+
+
+@router.delete("/{booth_id}/attachments/{attachment_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_attachment(booth_id:int,attachment_id:int,user:User=Depends(require_role(MANAGERS)),db:Session=Depends(get_db)):
+    booth=get_booth(db,booth_id)
+    row=db.query(BoothAttachment).filter_by(id=attachment_id,booth_id=booth_id).first()
+    if not row: raise HTTPException(status_code=404,detail="Attachment not found")
+    name=row.original_name;category=row.category;path=FILES/row.stored_name
+    db.delete(row);audit(db,booth,user,"attachment_removed",{"category":category,"name":name});db.commit()
+    if path.exists(): path.unlink()

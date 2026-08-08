@@ -40,6 +40,8 @@ class ClientUpdate(BaseModel):
     account_manager: str | None = None
     assigned_to: int | None = None
     status: str | None = None
+    primary_contact: str | None = None
+    mobile: str | None = None
 
 
 class ContactCreate(BaseModel):
@@ -128,6 +130,10 @@ def client_detail(client_id: int, user: User = Depends(require_role(["Sales Exec
 def update_client(client_id: int, payload: ClientUpdate, user: User = Depends(require_role(["Sales Executive", "Sales Manager"])), db: Session = Depends(get_db)):
     client = get_owned(db, client_id, user)
     changes = payload.model_dump(exclude_unset=True)
+    if "primary_contact" in changes:
+        changes["contact_person"] = changes.pop("primary_contact")
+    if "mobile" in changes:
+        changes["phone"] = changes.pop("mobile")
     if "account_manager" in changes:
         changes["account_manager_name"] = changes.pop("account_manager")
     if changes.get("status") not in (None, "Active", "Inactive"):

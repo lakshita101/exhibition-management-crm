@@ -2,6 +2,7 @@ import { Camera, LogOut, Save, ShieldCheck, UserRound } from 'lucide-react';
 import { useState } from 'react';
 import axios from 'axios';
 import InvoiceManagement from './InvoiceManagement';
+import NotificationCenter from './NotificationCenter';
 
 const departments = ['', 'Admin', 'Sales', 'Finance', 'Design'];
 
@@ -88,6 +89,7 @@ export default function UserDashboard({ user, onLogout, onUserUpdated }) {
       <header style={styles.header}>
         <div style={styles.brand}><ShieldCheck size={24} /> Dashboard</div>
         <div style={styles.headerActions}>
+          <NotificationCenter />
           <button onClick={() => setShowProfile((current) => !current)} style={styles.profileButton}><UserRound size={18} /> Profile</button>
           <button onClick={onLogout} style={styles.logout}><LogOut size={18} /> Sign out</button>
         </div>

@@ -25,6 +25,7 @@ class ExhibitionPayload(BaseModel):
     organizer: str = Field(min_length=1)
     venue: str = Field(min_length=1)
     city: str = Field(min_length=1)
+    state: str = Field(min_length=1)
     country: str = Field(min_length=1)
     hall_number: str = Field(min_length=1)
     start_date: date
@@ -70,7 +71,7 @@ def serialize(item: Exhibition, db: Session):
     return {
         "id": item.id, "exhibition_id": item.exhibition_code or f"EXH-{item.id:06d}",
         "name": item.name, "industry": item.industry, "organizer": item.organizer,
-        "venue": item.venue or item.location, "city": item.city, "country": item.country,
+        "venue": item.venue or item.location, "city": item.city, "state": item.state, "country": item.country,
         "hall_number": item.hall_number, "start_date": item.start_date, "end_date": item.end_date,
         "registration_deadline": item.registration_deadline, "status": computed_status(item),
         "description": item.description, "is_archived": item.is_archived,
@@ -96,7 +97,7 @@ def list_exhibitions(search: str | None = None, exhibition_status: str | None = 
         query = query.filter(Exhibition.is_archived.is_(False))
     if search:
         value = f"%{search.strip()}%"
-        query = query.filter(or_(Exhibition.exhibition_code.ilike(value), Exhibition.name.ilike(value), Exhibition.industry.ilike(value), Exhibition.organizer.ilike(value), Exhibition.city.ilike(value), Exhibition.country.ilike(value)))
+        query = query.filter(or_(Exhibition.exhibition_code.ilike(value), Exhibition.name.ilike(value), Exhibition.industry.ilike(value), Exhibition.organizer.ilike(value), Exhibition.city.ilike(value), Exhibition.state.ilike(value), Exhibition.country.ilike(value)))
     rows = query.order_by(Exhibition.start_date.desc()).all()
     result = [serialize(item, db) for item in rows]
     return [item for item in result if not exhibition_status or item["status"] == exhibition_status]
@@ -161,6 +162,8 @@ def delete_exhibition(exhibition_id: int, manager: User = Depends(require_role([
 @router.post("/{exhibition_id}/exhibitors", status_code=status.HTTP_201_CREATED)
 def add_exhibitor(exhibition_id: int, payload: ExhibitorPayload, manager: User = Depends(require_role(["Sales Manager"])), db: Session = Depends(get_db)):
     item = get_item(db, exhibition_id)
+    if item.status == "Cancelled" or item.is_archived:
+        raise HTTPException(status_code=409, detail="Exhibitors cannot be added to a cancelled or archived exhibition")
     if payload.client_id and not db.query(Client).filter_by(id=payload.client_id).first(): raise HTTPException(status_code=404, detail="Client not found")
     row = ExhibitionExhibitor(exhibition_id=item.id, **payload.model_dump()); db.add(row); db.commit(); db.refresh(row)
     return {"id": row.id, **payload.model_dump(), "status": row.status}

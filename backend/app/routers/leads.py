@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import require_role
+from app.routers.notifications import create_notification
 from app.models import Client, Lead, LeadActivity, LeadAttachment, LeadAuditLog, LeadFollowUp, User
 from app.schemas import ActivityCreate, FollowUpComplete, FollowUpCreate, LeadAssignment, LeadCreate, LeadResponse, LeadUpdate
 
@@ -154,6 +155,9 @@ def create_lead(payload: LeadCreate, executive: User = Depends(require_role(["Sa
     db.add(LeadActivity(lead_id=lead.id, actor_id=executive.id, activity_type="Lead Created", description=f"Lead created by {executive.name}; {assignment_text}. Notes: {lead.notes}"))
     if assigned_user:
         db.add(LeadActivity(lead_id=lead.id, actor_id=executive.id, activity_type="Assignment", description=f"Assigned to {assigned_user.name}"))
+        create_notification(db, assigned_user.id, "New Lead Assigned", f"New lead assigned: {lead.company_name}",
+                            f"{lead.lead_code} was created and assigned to you by {executive.name}.", "Lead", lead.id,
+                            "/leads", f"lead-created-assigned:{lead.id}:{assigned_user.id}")
     audit(db, lead, executive, "created", {"created_by": executive.id, "assigned_to": lead.assigned_to, "mobile_duplicate_override": bool(mobile_match)})
     db.commit(); db.refresh(lead)
     return serialize(lead)
@@ -334,6 +338,10 @@ def assign_lead(lead_id: int, payload: LeadAssignment, executive: User = Depends
     current = assigned_user.name if assigned_user else "Unassigned"
     db.add(LeadActivity(lead_id=lead.id, actor_id=executive.id, activity_type="Assignment", description=f"Assignment changed from {previous} to {current}"))
     audit(db, lead, executive, "assigned", {"from": previous, "to": current})
+    if assigned_user:
+        create_notification(db, assigned_user.id, "New Lead Assigned", f"New lead assigned: {lead.company_name}",
+                            f"{lead.lead_code} has been assigned to you by {executive.name}.", "Lead", lead.id,
+                            "/leads", f"lead-assigned:{lead.id}:{assigned_user.id}:{datetime.utcnow().isoformat()}")
     db.commit(); db.refresh(lead)
     return serialize(lead)
 
@@ -378,8 +386,14 @@ def update_lead(lead_id: int, payload: LeadUpdate, executive: User = Depends(req
 @router.delete("/{lead_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_lead(lead_id: int, executive: User = Depends(require_role(["Sales Executive"])), db: Session = Depends(get_db)):
     lead = owned_lead(db, lead_id, executive)
-    if db.query(Client).filter(Client.converted_from_lead_id == lead.id).first():
-        raise HTTPException(status_code=409, detail="Converted leads cannot be deleted")
+    converted_client = db.query(Client).filter(Client.converted_from_lead_id == lead.id).first()
+    if converted_client:
+        removed_at = datetime.utcnow()
+        lead.is_archived, lead.archived_at = True, removed_at
+        converted_client.is_archived, converted_client.archived_at = True, removed_at
+        audit(db, lead, executive, "deleted_with_converted_client", {"client_id": converted_client.id, "recoverable": True})
+        db.commit()
+        return
     attachments = db.query(LeadAttachment).filter(LeadAttachment.lead_id == lead.id).all()
     for attachment in attachments:
         path = ATTACHMENTS_DIRECTORY / attachment.stored_name
@@ -396,6 +410,9 @@ def delete_lead(lead_id: int, executive: User = Depends(require_role(["Sales Exe
 def archive_lead(lead_id: int, executive: User = Depends(require_role(["Sales Executive"])), db: Session = Depends(get_db)):
     lead = owned_lead(db, lead_id, executive)
     lead.is_archived, lead.archived_at = True, datetime.utcnow()
+    converted_client = db.query(Client).filter(Client.converted_from_lead_id == lead.id).first()
+    if converted_client:
+        converted_client.is_archived, converted_client.archived_at = True, lead.archived_at
     audit(db, lead, executive, "archived"); db.commit(); db.refresh(lead)
     return serialize(lead)
 
@@ -404,6 +421,9 @@ def archive_lead(lead_id: int, executive: User = Depends(require_role(["Sales Ex
 def restore_lead(lead_id: int, executive: User = Depends(require_role(["Sales Executive"])), db: Session = Depends(get_db)):
     lead = owned_lead(db, lead_id, executive)
     lead.is_archived, lead.archived_at = False, None
+    converted_client = db.query(Client).filter(Client.converted_from_lead_id == lead.id).first()
+    if converted_client:
+        converted_client.is_archived, converted_client.archived_at = False, None
     audit(db, lead, executive, "restored"); db.commit(); db.refresh(lead)
     return serialize(lead)
 

@@ -18,6 +18,7 @@ from app.dependencies import require_role
 from app.models import (Booth, BoothBooking, Client, ClientQuotation, Exhibition, Invoice,
                         InvoiceLineItem, QuotationDeliveryLog, QuotationLineItem, QuotationRevision,
                         QuotationResponseToken, QuotationStatusHistory, User)
+from app.routers.notifications import create_notification
 
 router = APIRouter(prefix="/api/quotations", tags=["Quotation Management"])
 public_router = APIRouter(prefix="/api/quotation-response", tags=["Quotation Client Response"])
@@ -219,7 +220,11 @@ def submit(quote_id:int,user:User=Depends(require_role(["Sales Executive"])),db:
 def approve(quote_id:int,payload:DecisionPayload,user:User=Depends(require_role(["Sales Manager","Administrator"])),db:Session=Depends(get_db)):
     quote=get_quote(db,quote_id,user)
     if quote.status!="Pending Approval": raise HTTPException(status_code=409,detail="Only Pending Approval quotations can be approved")
-    quote.status="Approved";quote.approved_by=user.id;quote.approved_at=datetime.utcnow();history(db,quote,user,"Approved",payload.comments);db.commit();return serialize(db,quote)
+    quote.status="Approved";quote.approved_by=user.id;quote.approved_at=datetime.utcnow();history(db,quote,user,"Approved",payload.comments)
+    create_notification(db, quote.sales_executive_id, "Quotation Approved", f"Quotation approved: {quote.quotation_number}",
+                        f"{user.name} approved the quotation. It is ready to send to the client.", "Quotation", quote.id,
+                        "/quotations", f"quotation-approved:{quote.id}")
+    db.commit();return serialize(db,quote)
 
 
 @router.post("/{quote_id}/reject")
