@@ -6,6 +6,7 @@ import UserDashboard from './components/UserDashboard';
 import SalesManagerDashboard from './components/SalesManagerDashboard';
 import SalesExecutiveDashboard from './components/SalesExecutiveDashboard';
 import FinanceDashboard from './components/FinanceDashboard';
+import ManagingDirectorDashboard from './components/ManagingDirectorDashboard';
 import './components/StatusColors.css';
 import './components/ContextualErrors.css';
 
@@ -33,6 +34,9 @@ export default function App() {
     }
     if (user.role === 'Sales Manager') {
       return <SalesManagerDashboard user={user} onLogout={handleLogout} onUserUpdated={handleUserUpdated} />;
+    }
+    if (user.role === 'Managing Director') {
+      return <ManagingDirectorDashboard user={user} onLogout={handleLogout} onUserUpdated={handleUserUpdated} />;
     }
     if (user.role === 'Sales Executive') {
       return <SalesExecutiveDashboard user={user} onLogout={handleLogout} onUserUpdated={handleUserUpdated} />;

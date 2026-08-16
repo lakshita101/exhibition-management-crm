@@ -1,0 +1,456 @@
+import datetime
+import hashlib
+import json
+import os
+import shutil
+import base64
+import sqlite3
+import csv
+from io import StringIO
+from decimal import Decimal
+from typing import Literal
+from cryptography.fernet import Fernet
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import and_, func, or_
+from sqlalchemy.orm import Session, joinedload
+
+from app.audit import record_audit
+from app.database import DATABASE_URL, SessionLocal, engine, get_db
+from app.dependencies import get_current_user, require_permission
+from app.models import (
+    BackupRecord, Booth, Client, Exhibition, Invoice, InvoicePayment, Lead, LookupValue,
+    Permission, Role, RolePermission, SalesTarget, SalesTask, SystemAuditEvent,
+    SystemSetting, SystemTemplate, User,
+)
+from app.rbac import effective_permission_codes
+
+router = APIRouter(prefix="/api", tags=["Part 4 Governance"])
+ADMIN = Depends(require_permission("settings.update"))
+
+
+def encrypt_setting(value: object) -> str:
+    secret = os.getenv("SETTINGS_ENCRYPTION_KEY") or os.getenv("SECRET_KEY", "development-only-secret-change-before-production-2026")
+    key = base64.urlsafe_b64encode(hashlib.sha256(secret.encode()).digest())
+    return "fernet:" + Fernet(key).encrypt(json.dumps(value, default=str).encode()).decode()
+
+
+def response(data=None, message="Success"):
+    return {"success": True, "message": message, "data": data, "error_details": None}
+
+
+class PermissionUpdate(BaseModel):
+    permission_codes: list[str]
+
+
+class SettingValue(BaseModel):
+    category: str
+    value: object | None = None
+    is_sensitive: bool = False
+    confirmation: str | None = None
+
+
+class LookupPayload(BaseModel):
+    category: str
+    code: str = Field(min_length=1, max_length=80)
+    label: str = Field(min_length=1, max_length=120)
+    sort_order: int = 0
+    is_active: bool = True
+
+
+class TemplatePayload(BaseModel):
+    template_type: Literal["Email", "Notification", "PDF", "Message"]
+    name: str = Field(min_length=1, max_length=120)
+    subject: str | None = Field(default=None, max_length=255)
+    body: str = Field(min_length=1)
+    is_active: bool = True
+
+
+class TargetPayload(BaseModel):
+    period_start: datetime.date
+    period_end: datetime.date
+    target_amount: float = Field(gt=0)
+    sales_executive_id: int | None = None
+
+
+class ConfirmationPayload(BaseModel):
+    confirmation: str
+
+
+class ApiPaymentPayload(BaseModel):
+    invoice_id: int
+    amount: Decimal = Field(gt=0)
+    payment_method: Literal["Bank Transfer", "UPI", "Credit Card", "Debit Card", "Cheque", "Cash", "Online Payment Gateway"]
+    payment_date: datetime.date = Field(default_factory=datetime.date.today)
+    reference: str | None = None
+    notes: str | None = None
+
+
+@router.get("/admin/permissions", dependencies=[Depends(require_permission("roles.read"))])
+def list_permissions(db: Session = Depends(get_db)):
+    items = db.query(Permission).order_by(Permission.module, Permission.action).all()
+    return response([{"id": x.id, "code": x.code, "module": x.module, "action": x.action, "description": x.description} for x in items])
+
+
+@router.get("/admin/roles/access", dependencies=[Depends(require_permission("roles.read"))])
+def role_access(db: Session = Depends(get_db)):
+    roles = db.query(Role).options(joinedload(Role.parent_role), joinedload(Role.permission_links).joinedload(RolePermission.permission)).order_by(Role.name).all()
+    return response([{
+        "id": role.id, "name": role.name,
+        "parent_role": role.parent_role.name if role.parent_role else None,
+        "permissions": sorted(effective_permission_codes(role)),
+    } for role in roles])
+
+
+@router.put("/admin/roles/{role_id}/permissions", dependencies=[Depends(require_permission("roles.update"))])
+def update_role_access(role_id: int, payload: PermissionUpdate, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    role = db.query(Role).options(joinedload(Role.permission_links).joinedload(RolePermission.permission)).filter(Role.id == role_id).first()
+    if not role:
+        raise HTTPException(404, "Role not found")
+    if role.name in {"Administrator", "Admin"}:
+        raise HTTPException(409, "Administrator override cannot be removed")
+    valid = {x.code: x for x in db.query(Permission).filter(Permission.code.in_(payload.permission_codes)).all()}
+    unknown = sorted(set(payload.permission_codes) - set(valid))
+    if unknown:
+        raise HTTPException(422, f"Unknown permissions: {', '.join(unknown)}")
+    old = sorted(link.permission.code for link in role.permission_links if link.allowed)
+    db.query(RolePermission).filter(RolePermission.role_id == role.id).delete()
+    db.add_all([RolePermission(role_id=role.id, permission_id=item.id, allowed=True) for item in valid.values()])
+    record_audit(db, module="Roles", action="Permissions updated", user=current_user, request=request, old_value=old, new_value=sorted(valid))
+    db.commit()
+    return response(sorted(valid), "Role permissions updated")
+
+
+@router.get("/admin/audit", dependencies=[Depends(require_permission("audit.read"))])
+def audit_events(
+    user_id: int | None = None, module: str | None = None,
+    date_from: datetime.date | None = None, date_to: datetime.date | None = None,
+    limit: int = Query(100, ge=1, le=1000), db: Session = Depends(get_db),
+):
+    query = db.query(SystemAuditEvent)
+    if user_id: query = query.filter(SystemAuditEvent.user_id == user_id)
+    if module: query = query.filter(func.lower(SystemAuditEvent.module) == module.lower())
+    if date_from: query = query.filter(SystemAuditEvent.occurred_at >= datetime.datetime.combine(date_from, datetime.time.min))
+    if date_to: query = query.filter(SystemAuditEvent.occurred_at < datetime.datetime.combine(date_to + datetime.timedelta(days=1), datetime.time.min))
+    rows = query.order_by(SystemAuditEvent.occurred_at.desc()).limit(limit).all()
+    return response([{
+        "id": x.id, "log_id": x.log_code, "user_id": x.user_id, "user": x.user_email,
+        "timestamp": x.occurred_at, "ip_address": x.ip_address, "device": x.device,
+        "module": x.module, "action": x.action, "old_value": json.loads(x.old_value) if x.old_value else None,
+        "new_value": json.loads(x.new_value) if x.new_value else None, "status": x.status,
+    } for x in rows])
+
+
+@router.delete("/admin/audit/{event_id}", dependencies=[Depends(require_permission("audit.delete"))])
+def immutable_audit(event_id: int):
+    raise HTTPException(405, "Audit logs are immutable and retained for seven years")
+
+
+@router.get("/admin/audit-export", dependencies=[Depends(require_permission("audit.export"))])
+def export_audit(db: Session = Depends(get_db)):
+    stream = StringIO(); writer = csv.writer(stream)
+    writer.writerow(["Log ID", "User", "Timestamp", "IP Address", "Device", "Module", "Action", "Old Value", "New Value", "Status"])
+    for x in db.query(SystemAuditEvent).order_by(SystemAuditEvent.occurred_at.desc()).all():
+        writer.writerow([x.log_code, x.user_email, x.occurred_at.isoformat(), x.ip_address, x.device, x.module, x.action, x.old_value, x.new_value, x.status])
+    return StreamingResponse(iter([stream.getvalue()]), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=audit-trail.csv"})
+
+
+def masked_setting(item: SystemSetting):
+    if item.is_sensitive and item.value_json:
+        value = "••••••••"
+    else:
+        try: value = json.loads(item.value_json) if item.value_json is not None else None
+        except json.JSONDecodeError: value = item.value_json
+    return {"key": item.key, "category": item.category, "value": value, "is_sensitive": item.is_sensitive, "updated_at": item.updated_at}
+
+
+@router.get("/admin/settings", dependencies=[Depends(require_permission("settings.read"))])
+def settings(db: Session = Depends(get_db)):
+    return response([masked_setting(x) for x in db.query(SystemSetting).order_by(SystemSetting.category, SystemSetting.key).all()])
+
+
+@router.put("/admin/settings/{key}", dependencies=[Depends(require_permission("settings.update"))])
+def set_setting(key: str, payload: SettingValue, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    critical = key.startswith(("security.", "backup.", "payment.", "tax."))
+    if critical and payload.confirmation != "CONFIRM":
+        raise HTTPException(422, "Type CONFIRM to change this critical setting")
+    if critical:
+        backup = BackupRecord(backup_type="Pre-change", status="Running", created_by=current_user.id)
+        db.add(backup); db.flush(); backup.backup_code = f"BKP-{backup.id:07d}"
+        try: _backup_database(db, backup)
+        except Exception as exc:
+            db.rollback()
+            raise HTTPException(503, f"Critical setting was not changed because the safety backup failed: {exc}")
+    item = db.query(SystemSetting).filter(SystemSetting.key == key).first()
+    old = masked_setting(item)["value"] if item else None
+    if not item:
+        item = SystemSetting(key=key, category=payload.category)
+        db.add(item)
+    item.category = payload.category
+    item.is_sensitive = payload.is_sensitive
+    item.value_json = encrypt_setting(payload.value) if payload.is_sensitive else json.dumps(payload.value, default=str)
+    item.updated_by = current_user.id
+    record_audit(db, module="Settings", action=f"Updated {key}", user=current_user, request=request, old_value=old, new_value="[protected]" if payload.is_sensitive else payload.value)
+    db.commit(); db.refresh(item)
+    return response(masked_setting(item), "Setting saved")
+
+
+@router.get("/admin/lookups", dependencies=[Depends(require_permission("settings.read"))])
+def lookups(category: str | None = None, db: Session = Depends(get_db)):
+    query = db.query(LookupValue)
+    if category: query = query.filter(LookupValue.category == category)
+    return response([{"id": x.id, "category": x.category, "code": x.code, "label": x.label, "sort_order": x.sort_order, "is_active": x.is_active} for x in query.order_by(LookupValue.category, LookupValue.sort_order, LookupValue.label).all()])
+
+
+@router.post("/admin/lookups", dependencies=[Depends(require_permission("settings.create"))])
+def create_lookup(payload: LookupPayload, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if db.query(LookupValue).filter_by(category=payload.category, code=payload.code).first():
+        raise HTTPException(409, "This lookup code already exists in the category")
+    item = LookupValue(**payload.model_dump()); db.add(item)
+    record_audit(db, module="Settings", action="Lookup created", user=current_user, request=request, new_value=payload.model_dump())
+    db.commit(); db.refresh(item)
+    return response({"id": item.id}, "Lookup created")
+
+
+@router.delete("/admin/lookups/{lookup_id}", dependencies=[Depends(require_permission("settings.delete"))])
+def delete_lookup(lookup_id: int, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    item = db.query(LookupValue).filter_by(id=lookup_id).first()
+    if not item: raise HTTPException(404, "Lookup not found")
+    old = {"category": item.category, "code": item.code, "label": item.label}
+    db.delete(item); record_audit(db, module="Settings", action="Lookup deleted", user=current_user, request=request, old_value=old)
+    db.commit(); return response(message="Lookup deleted")
+
+
+@router.get("/admin/templates", dependencies=[Depends(require_permission("settings.read"))])
+def templates(template_type: str | None = None, db: Session = Depends(get_db)):
+    query = db.query(SystemTemplate)
+    if template_type: query = query.filter(SystemTemplate.template_type == template_type)
+    return response([{"id": x.id, "type": x.template_type, "name": x.name, "subject": x.subject, "body": x.body, "version": x.version, "is_active": x.is_active, "updated_at": x.updated_at} for x in query.order_by(SystemTemplate.template_type, SystemTemplate.name).all()])
+
+
+@router.post("/admin/templates", dependencies=[Depends(require_permission("settings.create"))])
+def create_template(payload: TemplatePayload, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if db.query(SystemTemplate).filter_by(template_type=payload.template_type, name=payload.name).first(): raise HTTPException(409, "Template name already exists for this type")
+    item = SystemTemplate(**payload.model_dump(), updated_by=current_user.id); db.add(item)
+    record_audit(db, module="Settings", action="Template created", user=current_user, request=request, new_value={"type": payload.template_type, "name": payload.name})
+    db.commit(); db.refresh(item); return response({"id": item.id}, "Template created")
+
+
+@router.put("/admin/templates/{template_id}", dependencies=[Depends(require_permission("settings.update"))])
+def update_template(template_id: int, payload: TemplatePayload, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    item = db.query(SystemTemplate).filter_by(id=template_id).first()
+    if not item: raise HTTPException(404, "Template not found")
+    old = {"type": item.template_type, "name": item.name, "version": item.version}
+    for key, value in payload.model_dump().items(): setattr(item, key, value)
+    item.version += 1; item.updated_by = current_user.id
+    record_audit(db, module="Settings", action="Template updated", user=current_user, request=request, old_value=old, new_value={"type": item.template_type, "name": item.name, "version": item.version})
+    db.commit(); return response({"id": item.id, "version": item.version}, "Template updated")
+
+
+BACKUP_DIR = Path(os.getenv("BACKUP_DIR", Path(__file__).resolve().parents[2] / "backups"))
+
+
+def _backup_database(db: Session, record: BackupRecord) -> None:
+    if not DATABASE_URL.startswith("sqlite"):
+        raise RuntimeError("Database-native backup must be configured for PostgreSQL")
+    source = Path(DATABASE_URL.removeprefix("sqlite:///"))
+    if not source.is_absolute(): source = Path.cwd() / source
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    target = BACKUP_DIR / f"{record.backup_code}-{datetime.datetime.utcnow():%Y%m%dT%H%M%SZ}.db"
+    shutil.copy2(source, target)
+    record.file_name = target.name; record.size_bytes = target.stat().st_size
+    record.checksum = hashlib.sha256(target.read_bytes()).hexdigest()
+    record.status = "Completed"; record.completed_at = datetime.datetime.utcnow()
+
+
+def process_automatic_backups(db: Session) -> None:
+    now = datetime.datetime.utcnow()
+    schedules = (("Daily Incremental", datetime.timedelta(days=1)), ("Weekly Full", datetime.timedelta(days=7)), ("Monthly Archive", datetime.timedelta(days=30)))
+    for backup_type, interval in schedules:
+        last = db.query(BackupRecord).filter(BackupRecord.backup_type == backup_type, BackupRecord.status == "Completed").order_by(BackupRecord.completed_at.desc()).first()
+        if last and last.completed_at and now - last.completed_at < interval: continue
+        record = BackupRecord(backup_type=backup_type, status="Running")
+        db.add(record); db.flush(); record.backup_code = f"BKP-{record.id:07d}"
+        try: _backup_database(db, record)
+        except Exception as exc:
+            record.status = "Failed"; record.error = str(exc); record.completed_at = now
+    db.commit()
+
+
+@router.get("/admin/backups", dependencies=[Depends(require_permission("backups.read"))])
+def backups(db: Session = Depends(get_db)):
+    return response([{"id": x.id, "code": x.backup_code, "type": x.backup_type, "status": x.status, "file_name": x.file_name, "size_bytes": x.size_bytes, "created_at": x.created_at, "completed_at": x.completed_at, "error": x.error} for x in db.query(BackupRecord).order_by(BackupRecord.created_at.desc()).all()])
+
+
+@router.post("/admin/backups", dependencies=[Depends(require_permission("backups.create"))])
+def create_backup(request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    record = BackupRecord(backup_type="Manual", status="Running", created_by=current_user.id)
+    db.add(record); db.flush(); record.backup_code = f"BKP-{record.id:07d}"
+    try:
+        _backup_database(db, record)
+        record_audit(db, module="Backups", action="Backup created", user=current_user, request=request, new_value={"code": record.backup_code, "checksum": record.checksum})
+        db.commit()
+        return response({"code": record.backup_code, "file_name": record.file_name}, "Backup completed")
+    except Exception as exc:
+        record.status = "Failed"; record.error = str(exc); record.completed_at = datetime.datetime.utcnow(); db.commit()
+        raise HTTPException(501, str(exc))
+
+
+@router.post("/admin/backups/{backup_id}/restore", dependencies=[Depends(require_permission("backups.update"))])
+def restore_backup(backup_id: int, payload: ConfirmationPayload, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if payload.confirmation != "RESTORE": raise HTTPException(422, "Type RESTORE to confirm database restoration")
+    if not DATABASE_URL.startswith("sqlite"): raise HTTPException(501, "Use the configured PostgreSQL restore process for this deployment")
+    record = db.query(BackupRecord).filter_by(id=backup_id, status="Completed").first()
+    path = BACKUP_DIR / (record.file_name if record else "")
+    if not record or not path.is_file(): raise HTTPException(404, "Backup file not found")
+    if hashlib.sha256(path.read_bytes()).hexdigest() != record.checksum: raise HTTPException(409, "Backup checksum validation failed")
+    safety = BackupRecord(backup_type="Pre-restore", status="Running", created_by=current_user.id)
+    db.add(safety); db.flush(); safety.backup_code = f"BKP-{safety.id:07d}"; _backup_database(db, safety); db.commit()
+    db.close()
+    destination = Path(DATABASE_URL.removeprefix("sqlite:///"))
+    if not destination.is_absolute(): destination = Path.cwd() / destination
+    with sqlite3.connect(path) as source, sqlite3.connect(destination) as target:
+        source.backup(target)
+    verification = SessionLocal()
+    try:
+        record_audit(verification, module="Backups", action="Backup restored", user=verification.query(User).filter_by(id=current_user.id).first(), request=request, new_value={"backup": record.backup_code, "safety_backup": safety.backup_code})
+        verification.commit()
+    finally: verification.close()
+    return response({"restored": record.backup_code, "safety_backup": safety.backup_code}, "Backup restored. Restart backend workers before continuing.")
+
+
+@router.get("/admin/system-health", dependencies=[Depends(require_permission("settings.read"))])
+def system_health(db: Session = Depends(get_db)):
+    database_ok = True
+    try: db.execute(func.current_timestamp().select())
+    except Exception: database_ok = False
+    last_backup = db.query(BackupRecord).filter(BackupRecord.status == "Completed").order_by(BackupRecord.completed_at.desc()).first()
+    return response({"api": "Healthy", "database": "Healthy" if database_ok else "Unavailable", "database_driver": engine.url.drivername, "last_backup": last_backup.completed_at if last_backup else None, "time": datetime.datetime.utcnow()})
+
+
+def period_bounds(date_from, date_to):
+    today = datetime.date.today()
+    end = date_to or today
+    start = date_from or end.replace(day=1)
+    if end < start: raise HTTPException(422, "End date must be on or after start date")
+    return start, end
+
+
+@router.get("/dashboard/kpis", dependencies=[Depends(require_permission("dashboard.read"))])
+def kpis(
+    date_from: datetime.date | None = None, date_to: datetime.date | None = None,
+    exhibition_id: int | None = None, sales_executive_id: int | None = None,
+    client_id: int | None = None, country: str | None = None, department: str | None = None,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    start, end = period_bounds(date_from, date_to)
+    start_dt = datetime.datetime.combine(start, datetime.time.min)
+    end_dt = datetime.datetime.combine(end + datetime.timedelta(days=1), datetime.time.min)
+    prior_end = start - datetime.timedelta(days=1)
+    prior_start = prior_end - (end - start)
+    role = current_user.role.name
+    executive_scope = current_user.id if role == "Sales Executive" else sales_executive_id
+    department_user_ids = [x.id for x in db.query(User).filter(User.department == department).all()] if department else None
+
+    def invoice_query(s, e):
+        q = db.query(Invoice).join(Client, Invoice.client_id == Client.id).filter(Invoice.issued_at >= s, Invoice.issued_at < e, Invoice.status != "Cancelled")
+        if executive_scope: q = q.filter(Client.assigned_to == executive_scope)
+        elif department_user_ids is not None: q = q.filter(Client.assigned_to.in_(department_user_ids))
+        if client_id: q = q.filter(Invoice.client_id == client_id)
+        if country: q = q.filter(Client.country == country)
+        if exhibition_id:
+            exhibition = db.query(Exhibition).filter_by(id=exhibition_id).first()
+            q = q.filter(Invoice.exhibition == (exhibition.name if exhibition else "__none__"))
+        return q
+
+    invoices = invoice_query(start_dt, end_dt).all()
+    prior = invoice_query(datetime.datetime.combine(prior_start, datetime.time.min), datetime.datetime.combine(prior_end + datetime.timedelta(days=1), datetime.time.min)).all()
+    revenue = sum(float(x.paid_amount or 0) for x in invoices)
+    prior_revenue = sum(float(x.paid_amount or 0) for x in prior)
+    total_sales = sum(1 for x in invoices if x.status in {"Paid", "Partially Paid", "Sent", "Generated"})
+
+    leads = db.query(Lead).filter(Lead.created_at >= start_dt, Lead.created_at < end_dt, Lead.is_archived.is_(False))
+    if executive_scope: leads = leads.filter(Lead.assigned_to == executive_scope)
+    elif department_user_ids is not None: leads = leads.filter(Lead.assigned_to.in_(department_user_ids))
+    if country: leads = leads.filter(Lead.country == country)
+    lead_rows = leads.all(); converted = sum(x.status == "Converted" for x in lead_rows); lost = sum(x.status == "Lost" for x in lead_rows)
+
+    clients = db.query(Client).filter(Client.is_archived.is_(False))
+    if executive_scope: clients = clients.filter(Client.assigned_to == executive_scope)
+    elif department_user_ids is not None: clients = clients.filter(Client.assigned_to.in_(department_user_ids))
+    if country: clients = clients.filter(Client.country == country)
+    client_rows = clients.all()
+
+    exhibitions = db.query(Exhibition).filter(Exhibition.is_archived.is_(False)).all()
+    booths = db.query(Booth).filter(Booth.is_archived.is_(False))
+    if exhibition_id: booths = booths.filter(Booth.exhibition_id == exhibition_id)
+    booth_rows = booths.all(); occupied_states = {"Reserved", "Booked", "Payment Pending", "Confirmed", "Occupied", "Completed"}
+
+    payments = db.query(InvoicePayment).filter(InvoicePayment.received_at >= start_dt, InvoicePayment.received_at < end_dt, InvoicePayment.status == "Paid").all()
+    outstanding = sum(max(float(x.amount or 0) - float(x.paid_amount or 0), 0) for x in invoices)
+    overdue = sum(max(float(x.amount or 0) - float(x.paid_amount or 0), 0) for x in invoices if (x.due_date and x.due_date < datetime.date.today()))
+    gst = sum(float(x.gst_amount or 0) for x in invoices)
+
+    tasks = db.query(SalesTask).filter(SalesTask.due_at >= start_dt, SalesTask.due_at < end_dt)
+    if executive_scope: tasks = tasks.filter(SalesTask.assigned_to == executive_scope)
+    elif department_user_ids is not None: tasks = tasks.filter(SalesTask.assigned_to.in_(department_user_ids))
+    task_rows = tasks.all(); completed_tasks = [x for x in task_rows if x.status == "Completed"]
+    target_q = db.query(SalesTarget).filter(SalesTarget.period_start <= end, SalesTarget.period_end >= start)
+    if executive_scope: target_q = target_q.filter(or_(SalesTarget.sales_executive_id == executive_scope, SalesTarget.sales_executive_id.is_(None)))
+    target = sum(float(x.target_amount) for x in target_q.all())
+
+    return response({
+        "period": {"from": start, "to": end, "refreshed_at": datetime.datetime.utcnow(), "refresh_seconds": 300},
+        "sales": {"total_revenue": revenue, "period_sales": total_sales, "average_deal_value": revenue / total_sales if total_sales else 0, "sales_conversion_rate": round(converted / len(lead_rows) * 100, 2) if lead_rows else 0, "target_achievement": round(revenue / target * 100, 2) if target else None, "sales_growth": round((revenue - prior_revenue) / prior_revenue * 100, 2) if prior_revenue else None},
+        "leads": {"total": len(lead_rows), "qualified": sum(x.status in {"Proposal Sent", "Negotiation", "Won", "Converted"} for x in lead_rows), "lost": lost, "converted": converted, "average_response_time_hours": None, "average_conversion_time_days": None},
+        "customers": {"total": len(client_rows), "active": sum(x.status == "Active" for x in client_rows), "repeat": sum(bool(x.is_repeat_customer) for x in client_rows), "retention_rate": round(sum(x.status == "Active" for x in client_rows) / len(client_rows) * 100, 2) if client_rows else 0, "satisfaction_score": None},
+        "exhibitions": {"total": len(exhibitions), "active": sum(x.status == "Ongoing" for x in exhibitions), "upcoming": sum(x.status == "Upcoming" for x in exhibitions), "total_booths": len(booth_rows), "occupancy_rate": round(sum(x.booking_status in occupied_states for x in booth_rows) / len(booth_rows) * 100, 2) if booth_rows else 0, "booth_revenue": sum(float(x.final_price or 0) for x in booth_rows if x.booking_status in occupied_states)},
+        "finance": {"outstanding_payments": outstanding, "payments_received": sum(float(x.amount or 0) for x in payments), "overdue_payments": overdue, "gst_collected": gst, "profit_margin": None},
+        "operations": {"completed_tasks": len(completed_tasks), "pending_tasks": sum(x.status != "Completed" for x in task_rows), "employee_productivity": round(len(completed_tasks) / len(task_rows) * 100, 2) if task_rows else 0, "average_follow_up_time_hours": None, "average_resolution_time_hours": None},
+        "data_notes": {"profit_margin": "Not calculated because the SRS data model has no expense/cost ledger", "satisfaction_score": "Not calculated because no customer survey source is defined", "response_metrics": "Available after workflow timestamps are recorded consistently"},
+    })
+
+
+@router.get("/dashboard/kpi-options", dependencies=[Depends(require_permission("dashboard.read"))])
+def kpi_options(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    executives = db.query(User).join(Role).filter(Role.name == "Sales Executive", User.is_active.is_(True)).order_by(User.name).all()
+    clients = db.query(Client).filter(Client.is_archived.is_(False)).order_by(Client.company_name).all()
+    exhibitions = db.query(Exhibition).filter(Exhibition.is_archived.is_(False)).order_by(Exhibition.name).all()
+    return response({
+        "exhibitions": [{"id": x.id, "name": x.name} for x in exhibitions],
+        "sales_executives": [{"id": x.id, "name": x.name} for x in executives] if current_user.role.name != "Sales Executive" else [],
+        "clients": [{"id": x.id, "name": x.company_name} for x in clients],
+        "departments": [x for (x,) in db.query(User.department).filter(User.department.isnot(None)).distinct().order_by(User.department).all()],
+        "countries": [x for (x,) in db.query(Client.country).filter(Client.country.isnot(None)).distinct().order_by(Client.country).all()],
+    })
+
+
+@router.post("/dashboard/sales-targets", dependencies=[Depends(require_permission("dashboard.update"))])
+def create_target(payload: TargetPayload, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if payload.period_end < payload.period_start: raise HTTPException(422, "Target end date must be after start date")
+    item = SalesTarget(**payload.model_dump(), created_by=current_user.id); db.add(item)
+    record_audit(db, module="Dashboard", action="Sales target created", user=current_user, request=request, new_value=payload.model_dump())
+    db.commit(); db.refresh(item)
+    return response({"id": item.id}, "Sales target created")
+
+
+# Module 18 compatibility endpoints. Module 9 remains the source of truth; these
+# endpoints expose payments as their own REST resource without duplicating logic.
+@router.get("/payments", dependencies=[Depends(require_permission("payments.read"))])
+def api_payments(invoice_id: int | None = None, db: Session = Depends(get_db)):
+    query = db.query(InvoicePayment)
+    if invoice_id: query = query.filter(InvoicePayment.invoice_id == invoice_id)
+    return response([{"id": x.id, "invoice_id": x.invoice_id, "receipt_number": x.receipt_number, "amount": float(x.amount), "method": x.payment_method, "status": x.status, "received_at": x.received_at} for x in query.order_by(InvoicePayment.received_at.desc()).all()])
+
+
+@router.post("/payments", dependencies=[Depends(require_permission("payments.create"))])
+def api_record_payment(payload: ApiPaymentPayload, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if payload.payment_date > datetime.date.today(): raise HTTPException(422, "Payment date cannot be in the future")
+    invoice = db.query(Invoice).filter_by(id=payload.invoice_id).first()
+    if not invoice: raise HTTPException(404, "Invoice not found")
+    from app.routers.invoices import PaymentPayload, record_payment
+    result = record_payment(invoice.id, PaymentPayload(amount=payload.amount, payment_method=payload.payment_method, reference=payload.reference, notes=payload.notes), current_user, db)
+    return response(result, "Payment recorded and receipt generated")

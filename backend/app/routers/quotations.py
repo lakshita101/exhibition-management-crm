@@ -140,7 +140,11 @@ def convert_accepted_quote(db,quote,actor):
         invoice.quotation_id=quote.id;invoice.booth_booking_id=booking.id
         invoice.subtotal=quote.subtotal;invoice.gst_amount=quote.gst_amount;invoice.discount=quote.discount
         invoice.amount=quote.amount;invoice.balance_due=money(quote.amount)-money(invoice.paid_amount);invoice.currency=quote.currency
-        if invoice.status=="Pending": invoice.status="Generated";invoice.generated_at=invoice.generated_at or datetime.utcnow();invoice.invoice_date=invoice.invoice_date or date.today();invoice.due_date=invoice.due_date or date.today().fromordinal(date.today().toordinal()+7)
+        if invoice.status in {"Pending", "Draft"}:
+            invoice.status="Generated";invoice.generated_at=invoice.generated_at or datetime.utcnow();invoice.invoice_date=invoice.invoice_date or date.today();invoice.due_date=invoice.due_date or date.today().fromordinal(date.today().toordinal()+7)
+        if not db.query(InvoiceLineItem).filter_by(invoice_id=invoice.id).first():
+            for line in db.query(QuotationLineItem).filter_by(quotation_id=quote.id).all():
+                db.add(InvoiceLineItem(invoice_id=invoice.id,description=line.service+(f" — {line.description}" if line.description else ""),quantity=line.quantity,unit_price=line.unit_price,gst_rate=line.gst_rate,line_total=line.line_total))
     quote.status="Converted";quote.converted_at=datetime.utcnow();history(db,quote,actor,"Converted","Booking and invoice generated")
 
 
@@ -189,6 +193,7 @@ def detail(quote_id:int,user:User=Depends(require_role(ROLES)),db:Session=Depend
 
 
 @router.patch("/{quote_id}")
+@router.put("/{quote_id}", include_in_schema=False)
 def update_quote(quote_id:int,payload:QuotePayload,user:User=Depends(require_role(["Sales Executive"])),db:Session=Depends(get_db)):
     quote=get_quote(db,quote_id,user)
     if quote.status not in {"Draft","Rejected"}: raise HTTPException(status_code=409,detail="Only Draft or Rejected quotations can be edited")

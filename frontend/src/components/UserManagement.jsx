@@ -5,7 +5,7 @@ import axios from 'axios';
 const API_URL = 'http://localhost:8000/api/admin/users';
 const emptyForm = { name: '', email: '', password: '', department: '', role: '' };   // ← CHANGED (role default was 'User', now empty)
 const ROLES_BY_DEPARTMENT = {
-  Admin: ['Administrator'],
+  Management: ['Administrator', 'Managing Director'],
   Sales: ['Sales Manager', 'Sales Executive'],
   Finance: ['Finance Team'],
   Design: ['Design Team'],

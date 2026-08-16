@@ -1,9 +1,10 @@
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import User
 from app.utils import decode_token
+from app.rbac import has_permission
 
 security = HTTPBearer()
 
@@ -26,15 +27,47 @@ def get_current_user(
 
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="This account is inactive")
         
     return user
 
+def _role_alias(name: str) -> str:
+    return {"Admin": "Administrator", "Finance": "Finance Team"}.get(name, name)
+
+
 def require_role(allowed_roles: list[str]):
-    def role_checker(current_user: User = Depends(get_current_user)):
-        if current_user.role.name not in allowed_roles:
+    normalized = {_role_alias(name) for name in allowed_roles}
+    def role_checker(request: Request, current_user: User = Depends(get_current_user)):
+        current_role = _role_alias(current_user.role.name)
+        # Administrator override is an explicit SRS rule. The Managing Director
+        # receives read-only access to operational screens, never mutations.
+        director_read = current_role == "Managing Director" and request.method in {"GET", "HEAD", "OPTIONS"}
+        if current_role != "Administrator" and current_role not in normalized and not director_read:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Access denied: Requires one of {allowed_roles} roles"
             )
+        path_parts = [part for part in request.url.path.split("/") if part]
+        core_modules = {"leads", "clients", "exhibitions", "booths", "quotations", "invoices", "tasks", "documents", "notifications", "communications", "reports"}
+        module = next((part for part in path_parts if part in core_modules), None)
+        if module and current_role != "Administrator":
+            action = {"GET": "read", "HEAD": "read", "POST": "create", "PUT": "update", "PATCH": "update", "DELETE": "delete"}.get(request.method, "read")
+            lowered = set(path_parts)
+            if "approve" in lowered or "reject" in lowered: action = "approve"
+            elif "archive" in lowered or "restore" in lowered: action = "archive"
+            elif "export" in lowered: action = "export"
+            elif "print" in lowered: action = "print"
+            required = f"{module}.{action}"
+            if not has_permission(current_user.role, required):
+                raise HTTPException(status_code=403, detail=f"Permission denied: {required}")
         return current_user
     return role_checker
+
+
+def require_permission(permission_code: str):
+    def permission_checker(current_user: User = Depends(get_current_user)):
+        if not has_permission(current_user.role, permission_code):
+            raise HTTPException(status_code=403, detail=f"Permission denied: {permission_code}")
+        return current_user
+    return permission_checker

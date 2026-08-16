@@ -51,9 +51,8 @@ class BoothPayload(BaseModel):
         # Area is authoritative from physical dimensions, never manual input.
         self.area = money(self.width * self.length)
         subtotal = self.area * self.price_per_sqm
-        gst = subtotal * self.gst_rate / Decimal("100")
-        if self.discount >= subtotal + gst:
-            raise ValueError("Discount must be less than 100% of the GST-inclusive price")
+        if self.discount > 0 and self.discount >= subtotal:
+            raise ValueError("Discount must be less than 100% of the booth price")
         return self
 
 
@@ -122,7 +121,7 @@ def money(value):
 def pricing(area, rate, discount, gst_rate):
     total = money(Decimal(area) * Decimal(rate)); discount = money(discount)
     gst = money(total * Decimal(gst_rate) / Decimal("100"))
-    if discount >= total + gst: raise HTTPException(status_code=422, detail="Discount must be less than 100% of the GST-inclusive price")
+    if discount > 0 and discount >= total: raise HTTPException(status_code=422, detail="Discount must be less than 100% of the booth price")
     return total, gst, money(total + gst - discount)
 
 
@@ -277,6 +276,7 @@ def booth_detail(booth_id: int, user: User = Depends(require_role(ROLES)), db: S
 
 
 @router.patch("/{booth_id}")
+@router.put("/{booth_id}", include_in_schema=False)
 def update_booth(booth_id: int,payload:BoothPayload,user:User=Depends(require_role(MANAGERS)),db:Session=Depends(get_db)):
     booth=get_booth(db,booth_id)
     protected=booth.booking_status in {"Confirmed","Occupied","Completed"}
@@ -295,7 +295,7 @@ def update_booth(booth_id: int,payload:BoothPayload,user:User=Depends(require_ro
 def delete_booth(booth_id:int,user:User=Depends(require_role(MANAGERS)),db:Session=Depends(get_db)):
     booth=get_booth(db,booth_id)
     if db.query(BoothBooking).filter(BoothBooking.booth_id==booth.id,BoothBooking.status.in_(ACTIVE_BOOKING_STATUSES)).first(): raise HTTPException(status_code=409,detail="Booths with active bookings cannot be deleted")
-    db.query(BoothAuditLog).filter_by(booth_id=booth.id).delete();db.query(BoothAttachment).filter_by(booth_id=booth.id).delete();db.delete(booth);db.commit()
+    booth.is_archived=True;booth.availability_status="Cancelled";booth.booking_status="Cancelled";audit(db,booth,user,"deleted_and_archived",{"reason":"Booth removed from active inventory; history retained"});db.commit()
 
 
 @router.post("/{booth_id}/reserve",status_code=status.HTTP_201_CREATED)
@@ -309,7 +309,7 @@ def reserve_booth(booth_id:int,payload:ReservePayload,executive:User=Depends(req
     quote=ClientQuotation(client_id=client.id,exhibition_id=booth.exhibition_id,booth_id=booth.id,sales_executive_id=executive.id,quotation_number=f"QT-BOOTH-{booking.id:06d}",amount=final,subtotal=total,gst_rate=booth.gst_rate,gst_amount=gst,discount=discount,status="Pending Approval",issue_date=reserved_at.date(),expiry_date=expires.date(),currency="INR",notes=payload.notes,booth_booking_id=booking.id);db.add(quote);db.flush()
     db.add(QuotationLineItem(quotation_id=quote.id,service="Booth Rental",description=f"{booth.exhibition.name} · Hall {booth.hall_number} · Booth {booth.booth_number}",quantity=booth.area,unit="Sq. m.",unit_price=booth.price_per_sqm,discount=discount,gst_rate=booth.gst_rate,tax_amount=gst,line_total=final))
     db.add(QuotationStatusHistory(quotation_id=quote.id,actor_id=executive.id,status="Pending Approval",comments="Automatically generated from booth reservation and submitted for manager approval"))
-    invoice=Invoice(invoice_number=f"INV-BOOTH-{booking.id:06d}",client_id=client.id,exhibition=booth.exhibition.name,amount=final,paid_amount=0,status="Draft",due_at=expires,booth_booking_id=booking.id);db.add(invoice);db.flush();booking.quotation_id=quote.id;booking.invoice_id=invoice.id
+    invoice=Invoice(invoice_number=f"INV-BOOTH-{booking.id:06d}",client_id=client.id,quotation_id=quote.id,exhibition=booth.exhibition.name,amount=final,subtotal=total,gst_rate=booth.gst_rate,gst_amount=gst,discount=discount,balance_due=final,paid_amount=0,currency="INR",status="Draft",invoice_date=reserved_at.date(),due_date=reserved_at.date()+timedelta(days=7),due_at=expires,booth_booking_id=booking.id);db.add(invoice);db.flush();booking.quotation_id=quote.id;booking.invoice_id=invoice.id
     db.refresh(booth);audit(db,booth,executive,"reserved",{"booking":booking.booking_code,"client":client.company_name,"expires_at":expires,"quotation":quote.quotation_number,"invoice":invoice.invoice_number})
     notify_managers(db,client.company_name,f"Booth reservation quotation {quote.quotation_number}","Quotation",quote.id,"/quotations",f"booth-quotation-approval:{quote.id}")
     db.commit();db.refresh(booth);return serialize(booth)
@@ -388,7 +388,7 @@ def split_booth(booth_id:int,payload:SplitPayload,user:User=Depends(require_role
 
 
 @router.post("/{booth_id}/attachments",status_code=status.HTTP_201_CREATED)
-async def upload_attachment(booth_id:int,category:str=Query(pattern="^(Booth Image|Floor Plan|Brochure)$"),attachment:UploadFile=File(...),user:User=Depends(require_role(MANAGERS)),db:Session=Depends(get_db)):
+async def upload_attachment(booth_id:int,category:str=Query(pattern="^(Booth Image|Floor Plan)$"),attachment:UploadFile=File(...),user:User=Depends(require_role(MANAGERS)),db:Session=Depends(get_db)):
     booth=get_booth(db,booth_id)
     if attachment.content_type not in ALLOWED: raise HTTPException(status_code=415,detail="Use PDF, JPG, PNG, or WebP files")
     content=await attachment.read()

@@ -13,6 +13,8 @@ backend/client_uploads/
 backend/document_storage/
 backend/exhibition_uploads/
 backend/lead_uploads/
+backend/backups/
+backups/
 Notes.md
 
 # JavaScript

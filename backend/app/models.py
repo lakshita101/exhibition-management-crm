@@ -751,3 +751,163 @@ class ScheduledReport(Base):
     created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow, nullable=False)
     creator = relationship("User")
+
+
+# Part 4 governance tables. These are additive so existing module data remains
+# compatible while deployments migrate from the original role string model.
+class Permission(Base):
+    __tablename__ = "permissions"
+    id = Column(Integer, primary_key=True, index=True)
+    code = Column(String(100), unique=True, nullable=False, index=True)
+    module = Column(String(50), nullable=False, index=True)
+    action = Column(String(30), nullable=False)
+    description = Column(String(255), nullable=True)
+
+
+class RolePermission(Base):
+    __tablename__ = "role_permissions"
+    __table_args__ = (UniqueConstraint("role_id", "permission_id", name="uq_role_permission"),)
+    id = Column(Integer, primary_key=True)
+    role_id = Column(Integer, ForeignKey("roles.id"), nullable=False, index=True)
+    permission_id = Column(Integer, ForeignKey("permissions.id"), nullable=False, index=True)
+    allowed = Column(Boolean, nullable=False, default=True)
+    role = relationship("Role", backref="permission_links")
+    permission = relationship("Permission")
+
+
+class UserSession(Base):
+    __tablename__ = "user_sessions"
+    id = Column(Integer, primary_key=True, index=True)
+    session_code = Column(String(64), unique=True, nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    refresh_token_hash = Column(String(64), unique=True, nullable=False, index=True)
+    ip_address = Column(String(50), nullable=True)
+    device = Column(String(255), nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    last_seen_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    revoked_at = Column(DateTime, nullable=True, index=True)
+    user = relationship("User")
+
+
+class SystemAuditEvent(Base):
+    __tablename__ = "system_audit_events"
+    id = Column(Integer, primary_key=True, index=True)
+    log_code = Column(String(40), unique=True, nullable=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    user_email = Column(String(120), nullable=True, index=True)
+    occurred_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False, index=True)
+    ip_address = Column(String(50), nullable=True)
+    device = Column(String(255), nullable=True)
+    module = Column(String(50), nullable=False, index=True)
+    action = Column(String(80), nullable=False, index=True)
+    old_value = Column(Text, nullable=True)
+    new_value = Column(Text, nullable=True)
+    status = Column(String(30), nullable=False, default="Success", index=True)
+    user = relationship("User")
+
+
+class SystemSetting(Base):
+    __tablename__ = "system_settings"
+    id = Column(Integer, primary_key=True, index=True)
+    key = Column(String(100), unique=True, nullable=False, index=True)
+    category = Column(String(50), nullable=False, index=True)
+    value_json = Column(Text, nullable=True)
+    is_sensitive = Column(Boolean, nullable=False, default=False)
+    updated_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow, nullable=False)
+
+
+class SystemTemplate(Base):
+    __tablename__ = "system_templates"
+    __table_args__ = (UniqueConstraint("template_type", "name", name="uq_system_template_type_name"),)
+    id = Column(Integer, primary_key=True, index=True)
+    template_type = Column(String(30), nullable=False, index=True)
+    name = Column(String(120), nullable=False, index=True)
+    subject = Column(String(255), nullable=True)
+    body = Column(Text, nullable=False)
+    version = Column(Integer, nullable=False, default=1)
+    is_active = Column(Boolean, nullable=False, default=True)
+    updated_by = Column(Integer, ForeignKey("users.id"), nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow, nullable=False)
+
+
+class LookupValue(Base):
+    __tablename__ = "lookup_values"
+    __table_args__ = (UniqueConstraint("category", "code", name="uq_lookup_category_code"),)
+    id = Column(Integer, primary_key=True, index=True)
+    category = Column(String(50), nullable=False, index=True)
+    code = Column(String(80), nullable=False)
+    label = Column(String(120), nullable=False)
+    sort_order = Column(Integer, nullable=False, default=0)
+    is_active = Column(Boolean, nullable=False, default=True)
+
+
+class Department(Base):
+    __tablename__ = "departments"
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(100), unique=True, nullable=False, index=True)
+    is_active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+
+class Country(Base):
+    __tablename__ = "countries"
+    id = Column(Integer, primary_key=True, index=True)
+    iso2 = Column(String(2), unique=True, nullable=False, index=True)
+    name = Column(String(100), unique=True, nullable=False, index=True)
+    is_active = Column(Boolean, nullable=False, default=True)
+
+
+class State(Base):
+    __tablename__ = "states"
+    __table_args__ = (UniqueConstraint("country_id", "name", name="uq_state_country_name"),)
+    id = Column(Integer, primary_key=True, index=True)
+    country_id = Column(Integer, ForeignKey("countries.id"), nullable=False, index=True)
+    code = Column(String(20), nullable=True)
+    name = Column(String(100), nullable=False, index=True)
+    is_active = Column(Boolean, nullable=False, default=True)
+
+
+class City(Base):
+    __tablename__ = "cities"
+    __table_args__ = (UniqueConstraint("state_id", "name", name="uq_city_state_name"),)
+    id = Column(Integer, primary_key=True, index=True)
+    state_id = Column(Integer, ForeignKey("states.id"), nullable=False, index=True)
+    name = Column(String(100), nullable=False, index=True)
+    is_active = Column(Boolean, nullable=False, default=True)
+
+
+class Industry(Base):
+    __tablename__ = "industries"
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(120), unique=True, nullable=False, index=True)
+    is_active = Column(Boolean, nullable=False, default=True)
+
+
+class BackupRecord(Base):
+    __tablename__ = "backup_records"
+    id = Column(Integer, primary_key=True, index=True)
+    backup_code = Column(String(40), unique=True, nullable=True, index=True)
+    backup_type = Column(String(30), nullable=False)
+    status = Column(String(30), nullable=False, default="Pending")
+    file_name = Column(String(255), nullable=True)
+    size_bytes = Column(Integer, nullable=True)
+    checksum = Column(String(64), nullable=True)
+    error = Column(Text, nullable=True)
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False, index=True)
+    completed_at = Column(DateTime, nullable=True)
+
+
+class SalesTarget(Base):
+    __tablename__ = "sales_targets"
+    __table_args__ = (UniqueConstraint("period_start", "period_end", "sales_executive_id", name="uq_sales_target_period_user"),)
+    id = Column(Integer, primary_key=True, index=True)
+    period_start = Column(Date, nullable=False, index=True)
+    period_end = Column(Date, nullable=False, index=True)
+    sales_executive_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    target_amount = Column(Numeric(14, 2), nullable=False)
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)

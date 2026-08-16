@@ -1,0 +1,67 @@
+import { useCallback, useEffect, useState } from 'react';
+import axios from 'axios';
+
+const groups = {
+  sales: 'Sales KPIs', leads: 'Lead KPIs', customers: 'Customer KPIs',
+  exhibitions: 'Exhibition KPIs', finance: 'Financial KPIs', operations: 'Operational KPIs',
+};
+
+const labels = {
+  total_revenue: 'Total revenue', period_sales: 'Sales in period', average_deal_value: 'Average deal value', sales_conversion_rate: 'Sales conversion rate', target_achievement: 'Target achievement', sales_growth: 'Sales growth',
+  total: 'Total', qualified: 'Qualified', lost: 'Lost', converted: 'Converted', average_response_time_hours: 'Average response time', average_conversion_time_days: 'Average conversion time',
+  active: 'Active', repeat: 'Repeat customers', retention_rate: 'Retention rate', satisfaction_score: 'Satisfaction score', upcoming: 'Upcoming', total_booths: 'Total booths', occupancy_rate: 'Occupancy rate', booth_revenue: 'Booth revenue',
+  outstanding_payments: 'Outstanding payments', payments_received: 'Payments received', overdue_payments: 'Overdue payments', gst_collected: 'GST collected', profit_margin: 'Profit margin',
+  completed_tasks: 'Completed tasks', pending_tasks: 'Pending tasks', employee_productivity: 'Employee productivity', average_follow_up_time_hours: 'Average follow-up time', average_resolution_time_hours: 'Average resolution time',
+};
+
+const percentKeys = new Set(['sales_conversion_rate', 'target_achievement', 'sales_growth', 'retention_rate', 'occupancy_rate', 'profit_margin', 'employee_productivity']);
+const currencyKeys = new Set(['total_revenue', 'average_deal_value', 'booth_revenue', 'outstanding_payments', 'payments_received', 'overdue_payments', 'gst_collected']);
+
+function valueOf(key, value) {
+  if (value == null) return 'Not available';
+  if (currencyKeys.has(key)) return new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(value);
+  if (percentKeys.has(key)) return `${value}%`;
+  if (key.endsWith('_hours')) return `${value} h`;
+  if (key.endsWith('_days')) return `${value} d`;
+  return new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(value);
+}
+
+export default function KpiDashboard() {
+  const [filters, setFilters] = useState({ date_from: '', date_to: '' });
+  const [data, setData] = useState(null);
+  const [options, setOptions] = useState({ exhibitions: [], sales_executives: [], clients: [], departments: [], countries: [] });
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+  const load = useCallback(async () => {
+    setLoading(true); setError('');
+    try {
+      const token = localStorage.getItem('token') || sessionStorage.getItem('token');
+      const params = Object.fromEntries(Object.entries(filters).filter(([, value]) => value));
+      const result = await axios.get('http://localhost:8000/api/dashboard/kpis', { params, headers: { Authorization: `Bearer ${token}` } });
+      setData(result.data.data);
+    } catch (err) { setError(err.response?.data?.message || err.response?.data?.detail || 'Unable to load KPI dashboard'); }
+    finally { setLoading(false); }
+  }, [filters]);
+  useEffect(() => {
+    const token = localStorage.getItem('token') || sessionStorage.getItem('token');
+    axios.get('http://localhost:8000/api/dashboard/kpi-options', { headers: { Authorization: `Bearer ${token}` } }).then(r => setOptions(r.data.data)).catch(() => {});
+  }, []);
+  useEffect(() => { load(); const timer = setInterval(load, 300000); return () => clearInterval(timer); }, [load]);
+  const select = (name, values, label) => <label>{label}<select value={filters[name] || ''} onChange={e => setFilters({ ...filters, [name]: e.target.value })}><option value="">All</option>{values.map(x => <option key={x.id ?? x} value={x.id ?? x}>{x.name ?? x}</option>)}</select></label>;
+  const setPeriod = period => {
+    const end = new Date(); const start = new Date(end);
+    if (period === 'month') start.setDate(1);
+    if (period === 'quarter') start.setMonth(Math.floor(end.getMonth() / 3) * 3, 1);
+    if (period === 'year') start.setMonth(0, 1);
+    const iso = date => date.toISOString().slice(0, 10);
+    setFilters({ ...filters, date_from: iso(start), date_to: iso(end) });
+  };
+
+  return <section className="part4-page">
+    <div className="part4-heading"><div><p className="part4-eyebrow">MODULE 15</p><h2>Business KPI dashboard</h2><p>Real-time, role-scoped performance with five-minute refresh.</p></div><button onClick={load}>Refresh now</button></div>
+    <div className="part4-filters"><label>Period<select defaultValue="custom" onChange={e => e.target.value !== 'custom' && setPeriod(e.target.value)}><option value="custom">Custom</option><option value="month">This month</option><option value="quarter">This quarter</option><option value="year">This year</option></select></label><label>From<input type="date" value={filters.date_from || ''} onChange={e => setFilters({ ...filters, date_from: e.target.value })} /></label><label>To<input type="date" value={filters.date_to || ''} onChange={e => setFilters({ ...filters, date_to: e.target.value })} /></label>{select('exhibition_id', options.exhibitions, 'Exhibition')}{select('sales_executive_id', options.sales_executives, 'Sales executive')}{select('department', options.departments, 'Department')}{select('client_id', options.clients, 'Client')}{select('country', options.countries, 'Country')}<button onClick={() => setFilters({ date_from: '', date_to: '' })}>Clear</button></div>
+    {error && <p className="part4-error">{String(error)}</p>}
+    {loading && !data ? <p>Loading KPIs…</p> : data && Object.entries(groups).map(([key, title]) => <div key={key} className="part4-section"><h3>{title}</h3><div className="part4-grid">{Object.entries(data[key] || {}).map(([metric, value]) => <article className="part4-card" key={metric}><span>{labels[metric] || metric.replaceAll('_', ' ')}</span><strong>{valueOf(metric, value)}</strong></article>)}</div></div>)}
+    {data?.data_notes && <details className="part4-notes"><summary>Data availability notes</summary>{Object.values(data.data_notes).map(note => <p key={note}>{note}</p>)}</details>}
+  </section>;
+}

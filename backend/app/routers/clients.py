@@ -129,6 +129,7 @@ def client_detail(client_id: int, user: User = Depends(require_role(["Sales Exec
 
 
 @router.patch("/{client_id}")
+@router.put("/{client_id}", include_in_schema=False)
 def update_client(client_id: int, payload: ClientUpdate, user: User = Depends(require_role(["Sales Executive", "Sales Manager"])), db: Session = Depends(get_db)):
     client = get_owned(db, client_id, user)
     changes = payload.model_dump(exclude_unset=True)

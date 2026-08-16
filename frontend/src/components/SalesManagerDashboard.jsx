@@ -12,6 +12,7 @@ import DocumentManagement from './DocumentManagement';
 import NotificationCenter from './NotificationCenter';
 import CommunicationManagement from './CommunicationManagement';
 import ReportsAnalytics from './ReportsAnalytics';
+import KpiDashboard from './KpiDashboard';
 import './SalesManagerDashboard.css';
 
 export default function SalesManagerDashboard({ user, onLogout, onUserUpdated }) {
@@ -22,6 +23,7 @@ export default function SalesManagerDashboard({ user, onLogout, onUserUpdated })
       <aside style={styles.sidebar}>
         <div style={styles.brand}><BarChart3 size={25} /> <span>Sales Hub</span></div>
         <button onClick={() => setView('dashboard')} style={{ ...styles.navItem, ...(view === 'dashboard' ? styles.navActive : {}) }}><Users size={19} /> Team performance</button>
+        <button onClick={() => setView('kpis')} style={{ ...styles.navItem, ...(view === 'kpis' ? styles.navActive : {}) }}><BarChart3 size={19} /> Business KPIs</button>
         <button onClick={() => setView('clients')} style={{ ...styles.navItem, ...(view === 'clients' ? styles.navActive : {}) }}><Building2 size={19} /> Team clients</button>
         <button onClick={() => setView('exhibitions')} style={{ ...styles.navItem, ...(view === 'exhibitions' ? styles.navActive : {}) }}><CalendarDays size={19} /> Exhibitions</button>
         <button onClick={() => setView('booths')} style={{ ...styles.navItem, ...(view === 'booths' ? styles.navActive : {}) }}><Blocks size={19} /> Booths & stalls</button>
@@ -44,7 +46,7 @@ export default function SalesManagerDashboard({ user, onLogout, onUserUpdated })
           </div>
           <div style={{display:'flex',alignItems:'center',gap:10}}><NotificationCenter/><button onClick={() => setView('profile')} style={styles.avatar} aria-label="Open profile">{photoUrl ? <img src={photoUrl} alt="" style={styles.avatarImage} /> : user?.name?.charAt(0) || 'S'}</button></div>
         </header>
-        {view === 'dashboard' ? <BusinessDashboard /> : view === 'clients' ? <ClientManagement /> : view === 'exhibitions' ? <ExhibitionManagement user={user} /> : view === 'booths' ? <BoothManagement user={user} /> : view === 'quotations' ? <QuotationManagement user={user} /> : view === 'invoices' ? <InvoiceManagement user={user} /> : view === 'tasks' ? <TaskCalendar user={user} /> : view === 'documents' ? <DocumentManagement /> : view === 'communications' ? <CommunicationManagement /> : view === 'reports' ? <ReportsAnalytics user={user} /> : <ManagerProfile user={user} onUserUpdated={onUserUpdated} />}
+        {view === 'dashboard' ? <BusinessDashboard /> : view === 'kpis' ? <KpiDashboard /> : view === 'clients' ? <ClientManagement /> : view === 'exhibitions' ? <ExhibitionManagement user={user} /> : view === 'booths' ? <BoothManagement user={user} /> : view === 'quotations' ? <QuotationManagement user={user} /> : view === 'invoices' ? <InvoiceManagement user={user} /> : view === 'tasks' ? <TaskCalendar user={user} /> : view === 'documents' ? <DocumentManagement /> : view === 'communications' ? <CommunicationManagement /> : view === 'reports' ? <ReportsAnalytics user={user} /> : <ManagerProfile user={user} onUserUpdated={onUserUpdated} />}
       </main>
     </div>
   );

@@ -10,6 +10,7 @@ import {
   MessagesSquare,
   ReceiptText,
   Settings,
+  Activity as AuditIcon,
   ShieldCheck,
   UserRound,
   Users,
@@ -24,15 +25,20 @@ import DocumentManagement from './DocumentManagement';
 import NotificationCenter from './NotificationCenter';
 import CommunicationManagement from './CommunicationManagement';
 import ReportsAnalytics from './ReportsAnalytics';
+import KpiDashboard from './KpiDashboard';
+import { AuditTrail, RolesPermissions, SystemSettings } from './SystemAdministration';
+import './Part4.css';
 
 const navigation = [
   { label: 'Overview', icon: LayoutDashboard, active: true },
+  { label: 'Business KPIs', icon: BarChart3 },
   { label: 'Users', icon: Users },
   { label: 'Invoices', icon: ReceiptText },
   { label: 'Tasks & calendar', icon: ClipboardCheck },
   { label: 'Documents', icon: FolderLock },
   { label: 'Communications', icon: MessagesSquare },
   { label: 'Roles & permissions', icon: ShieldCheck },
+  { label: 'Audit trail', icon: AuditIcon },
   { label: 'Reports', icon: BarChart3 },
   { label: 'Settings', icon: Settings },
   { label: 'My profile', icon: UserRound },
@@ -90,31 +96,7 @@ export default function AdminDashboard({ user, onLogout, onUserUpdated }) {
           </div>
         </header>
 
-        {view === 'Users' ? <UserManagement /> : view === 'Invoices' ? <InvoiceManagement user={user} /> : view === 'Tasks & calendar' ? <TaskCalendar user={user} /> : view === 'Documents' ? <DocumentManagement /> : view === 'Communications' ? <CommunicationManagement /> : view === 'Reports' ? <ReportsAnalytics user={user} /> : view === 'My profile' ? <ManagerProfile user={user} onUserUpdated={onUserUpdated} /> : <>
-        <section style={styles.notice}><ShieldCheck size={20} /><span>{status}</span></section>
-        <section style={styles.cards}>
-          <Metric label="Total users" value="1,248" detail="+12% this month" tone="#2563eb" />
-          <Metric label="Active sessions" value="86" detail="Currently signed in" tone="#059669" />
-          <Metric label="Pending reviews" value="14" detail="Require your attention" tone="#d97706" />
-          <Metric label="Security alerts" value="2" detail="Review recommended" tone="#dc2626" />
-        </section>
-
-        <section style={styles.contentGrid}>
-          <div style={styles.panel}>
-            <div style={styles.panelHeader}><div><h2 style={styles.panelTitle}>Recent activity</h2><p style={styles.muted}>Latest administration events</p></div><button style={styles.linkButton}>View all</button></div>
-            <Activity title="Admin User signed in" detail="Management · Just now" />
-            <Activity title="Finance report accessed" detail="Finance team · 18 minutes ago" />
-            <Activity title="New user invitation sent" detail="User management · 1 hour ago" />
-          </div>
-          <div style={styles.panel}>
-            <h2 style={styles.panelTitle}>Quick actions</h2>
-            <p style={{ ...styles.muted, marginBottom: 18 }}>Common administrator tasks</p>
-            <button style={styles.action}><Users size={19} /> Manage users</button>
-            <button style={styles.action}><ShieldCheck size={19} /> Configure roles</button>
-            <button style={styles.action}><Settings size={19} /> System settings</button>
-          </div>
-        </section>
-        </>}
+        {view === 'Business KPIs' || view === 'Overview' ? <KpiDashboard /> : view === 'Users' ? <UserManagement /> : view === 'Invoices' ? <InvoiceManagement user={user} /> : view === 'Tasks & calendar' ? <TaskCalendar user={user} /> : view === 'Documents' ? <DocumentManagement /> : view === 'Communications' ? <CommunicationManagement /> : view === 'Roles & permissions' ? <RolesPermissions /> : view === 'Audit trail' ? <AuditTrail /> : view === 'Reports' ? <ReportsAnalytics user={user} /> : view === 'Settings' ? <SystemSettings /> : <ManagerProfile user={user} onUserUpdated={onUserUpdated} />}
       </main>
     </div>
   );

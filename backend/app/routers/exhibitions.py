@@ -122,6 +122,7 @@ def exhibition_detail(exhibition_id: int, user: User = Depends(require_role(ROLE
 
 
 @router.patch("/{exhibition_id}")
+@router.put("/{exhibition_id}", include_in_schema=False)
 def update_exhibition(exhibition_id: int, payload: ExhibitionPayload, manager: User = Depends(require_role(["Sales Manager"])), db: Session = Depends(get_db)):
     item = get_item(db, exhibition_id)
     duplicate = db.query(Exhibition).filter(Exhibition.name.ilike(payload.name.strip()), Exhibition.id != item.id).first()

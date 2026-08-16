@@ -2,6 +2,15 @@ from datetime import datetime
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from typing import Any, Optional
+import re
+
+PASSWORD_PATTERN = re.compile(r'^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$')
+
+
+def strong_password(value: str) -> str:
+    if not PASSWORD_PATTERN.match(value):
+        raise ValueError("Password must be at least 8 characters and include uppercase, lowercase, number and special character")
+    return value
 
 class LoginRequest(BaseModel):
     email: EmailStr
@@ -35,12 +44,16 @@ class ResetPasswordRequest(BaseModel):
     token: str
     new_password: str
 
+    _password_strength = field_validator("new_password")(strong_password)
+
 class AdminUserCreate(BaseModel):
     name: str
     email: EmailStr
     password: str
     department: Optional[str] = None
     role: str
+
+    _password_strength = field_validator("password")(strong_password)
 
 class AdminUserUpdate(BaseModel):
     name: Optional[str] = None
@@ -53,6 +66,8 @@ class AccountStatusUpdate(BaseModel):
 
 class AdminPasswordReset(BaseModel):
     new_password: str
+
+    _password_strength = field_validator("new_password")(strong_password)
 
 class ProfileUpdate(BaseModel):
     name: Optional[str] = None

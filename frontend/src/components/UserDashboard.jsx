@@ -4,12 +4,14 @@ import axios from 'axios';
 import InvoiceManagement from './InvoiceManagement';
 import NotificationCenter from './NotificationCenter';
 import ReportsAnalytics from './ReportsAnalytics';
+import KpiDashboard from './KpiDashboard';
 
 const departments = ['', 'Admin', 'Sales', 'Finance', 'Design'];
 
 export default function UserDashboard({ user, onLogout, onUserUpdated }) {
   const [showProfile, setShowProfile] = useState(false);
   const [showReports, setShowReports] = useState(false);
+  const [showKpis, setShowKpis] = useState(false);
   const [profile, setProfile] = useState({ name: user.name, email: user.email, department: user.department || '' });
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -92,7 +94,8 @@ export default function UserDashboard({ user, onLogout, onUserUpdated }) {
         <div style={styles.brand}><ShieldCheck size={24} /> Dashboard</div>
         <div style={styles.headerActions}>
           <NotificationCenter />
-          <button onClick={() => { setShowReports((value) => !value); setShowProfile(false); }} style={styles.profileButton}><BarChart3 size={18} /> Reports</button>
+          <button onClick={() => { setShowKpis((value) => !value); setShowReports(false); setShowProfile(false); }} style={styles.profileButton}><BarChart3 size={18} /> KPIs</button>
+          <button onClick={() => { setShowReports((value) => !value); setShowKpis(false); setShowProfile(false); }} style={styles.profileButton}><BarChart3 size={18} /> Reports</button>
           <button onClick={() => setShowProfile((current) => !current)} style={styles.profileButton}><UserRound size={18} /> Profile</button>
           <button onClick={onLogout} style={styles.logout}><LogOut size={18} /> Sign out</button>
         </div>
@@ -102,6 +105,7 @@ export default function UserDashboard({ user, onLogout, onUserUpdated }) {
         <h1 style={styles.title}>Welcome, {user.name}</h1>
         <p style={styles.subtitle}>You are signed in and your account is active.</p>
 
+        {showKpis && <KpiDashboard />}
         {showReports && <ReportsAnalytics user={user} />}
 
         {user.role === 'Finance Team' && <InvoiceManagement />}

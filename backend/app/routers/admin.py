@@ -1,6 +1,6 @@
 from datetime import date, datetime, time, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import case, func
 from sqlalchemy.orm import Session, joinedload
 
@@ -9,6 +9,7 @@ from app.dependencies import get_current_user, require_role
 from app.models import Lead, Role, User
 from app.schemas import AdminPasswordReset, AdminUserCreate, AdminUserUpdate, AccountStatusUpdate, LeadSummaryResponse, RoleResponse, UserResponse
 from app.utils import hash_password
+from app.audit import record_audit
 
 router = APIRouter(prefix="/api/admin", tags=["Administration"])
 
@@ -90,9 +91,8 @@ def list_users(db: Session = Depends(get_db)):
     return [serialize_user(user) for user in users]
 
 @router.post("/users", response_model=UserResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["Administrator"]))])
-def create_user(payload: AdminUserCreate, db: Session = Depends(get_db)):
+def create_user(payload: AdminUserCreate, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     try:
-        print(payload)
         if db.query(User).filter(User.email == payload.email).first():
             raise HTTPException(status_code=409, detail="A user with this email already exists")
         user = User(
@@ -104,17 +104,19 @@ def create_user(payload: AdminUserCreate, db: Session = Depends(get_db)):
             is_active=True,
         )
         db.add(user)
+        db.flush()
+        record_audit(db, module="Users", action="User created", user=current_user, request=request, new_value={"id": user.id, "email": user.email, "role": user.role.name})
         db.commit()
         db.refresh(user)
         return serialize_user(user)
-    except Exception as e:
+    except Exception:
         db.rollback()   
-        print("Issue:", e)
         raise
 
 @router.patch("/users/{user_id}", response_model=UserResponse, dependencies=[Depends(require_role(["Administrator"]))])
-def update_user(user_id: int, payload: AdminUserUpdate, db: Session = Depends(get_db)):
+def update_user(user_id: int, payload: AdminUserUpdate, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     user = get_user(db, user_id)
+    old = {"name": user.name, "email": user.email, "department": user.department, "role": user.role.name}
     changes = payload.model_dump(exclude_unset=True)
     if "email" in changes and db.query(User).filter(User.email == changes["email"], User.id != user_id).first():
         raise HTTPException(status_code=409, detail="A user with this email already exists")
@@ -122,32 +124,37 @@ def update_user(user_id: int, payload: AdminUserUpdate, db: Session = Depends(ge
         user.role = get_role(db, changes.pop("role"))
     for field, value in changes.items():
         setattr(user, field, value)
+    record_audit(db, module="Users", action="User updated", user=current_user, request=request, old_value=old, new_value={"name": user.name, "email": user.email, "department": user.department, "role": user.role.name})
     db.commit()
     db.refresh(user)
     return serialize_user(user)
 
 @router.patch("/users/{user_id}/status", response_model=UserResponse, dependencies=[Depends(require_role(["Administrator"]))])
-def set_account_status(user_id: int, payload: AccountStatusUpdate, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def set_account_status(user_id: int, payload: AccountStatusUpdate, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     user = get_user(db, user_id)
     if user.id == current_user.id and not payload.is_active:
         raise HTTPException(status_code=400, detail="You cannot deactivate your own account")
     user.is_active = payload.is_active
+    record_audit(db, module="Users", action="Account activated" if payload.is_active else "Account deactivated", user=current_user, request=request, old_value={"is_active": not payload.is_active}, new_value={"is_active": payload.is_active})
     db.commit()
     db.refresh(user)
     return serialize_user(user)
 
 @router.post("/users/{user_id}/reset-password", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_role(["Administrator"]))])
-def admin_reset_password(user_id: int, payload: AdminPasswordReset, db: Session = Depends(get_db)):
+def admin_reset_password(user_id: int, payload: AdminPasswordReset, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     user = get_user(db, user_id)
     user.password_hash = hash_password(payload.new_password)
     user.failed_login_attempts = 0
     user.locked_until = None
+    record_audit(db, module="Users", action="Password reset by administrator", user=current_user, request=request, new_value={"target_user_id": user.id})
     db.commit()
 
 @router.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_role(["Administrator"]))])
-def delete_user(user_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def delete_user(user_id: int, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     user = get_user(db, user_id)
     if user.id == current_user.id:
         raise HTTPException(status_code=400, detail="You cannot delete your own account")
-    db.delete(user)
+    # Preserve relational and audit integrity: user deletion is a soft deletion.
+    user.is_active = False
+    record_audit(db, module="Users", action="User soft deleted", user=current_user, request=request, old_value={"target_user_id": user.id, "is_active": True}, new_value={"is_active": False})
     db.commit()

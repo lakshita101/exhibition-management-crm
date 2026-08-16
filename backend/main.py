@@ -1,14 +1,18 @@
 from pathlib import Path
 from threading import Event, Thread
 
-from fastapi import FastAPI, Depends
+from fastapi import FastAPI, Depends, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from app.database import Base, apply_compatibility_migrations, engine, SessionLocal
 from app.models import Role, User
 from app.utils import hash_password
-from app.routers import admin, auth, booths, clients, communications, dashboard, documents, exhibitions, invoices, leads, notifications, quotations, reports, tasks
+from app.routers import admin, auth, booths, clients, communications, dashboard, documents, exhibitions, governance, invoices, leads, notifications, quotations, reports, tasks
 from app.dependencies import require_role
+from app.rbac import seed_rbac
+from app.security import SecurityMiddleware
 
 reservation_expiry_stop = Event()
 
@@ -16,7 +20,8 @@ reservation_expiry_stop = Event()
 Base.metadata.create_all(bind=engine)
 apply_compatibility_migrations()
 
-app = FastAPI(title="RBAC Auth System")
+app = FastAPI(title="Globesctive CRM API", version="4.0")
+app.add_middleware(SecurityMiddleware)
 uploads_directory = Path(__file__).resolve().parent / "uploads"
 uploads_directory.mkdir(exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=uploads_directory), name="uploads")
@@ -49,22 +54,31 @@ app.include_router(notifications.router)
 app.include_router(communications.router)
 app.include_router(communications.public_router)
 app.include_router(reports.router)
+app.include_router(governance.router)
+
+
+@app.exception_handler(HTTPException)
+async def http_error(_: Request, exc: HTTPException):
+    message = exc.detail.get("message") if isinstance(exc.detail, dict) else str(exc.detail)
+    return JSONResponse(status_code=exc.status_code, content={"success": False, "message": message, "detail": exc.detail, "data": None, "error_details": exc.detail})
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(_: Request, exc: RequestValidationError):
+    errors = exc.errors()
+    for error in errors:
+        if error.get("ctx"):
+            error["ctx"] = {key: str(value) for key, value in error["ctx"].items()}
+    return JSONResponse(status_code=422, content={"success": False, "message": "Validation failed", "detail": errors, "data": None, "error_details": errors})
 
 # Seed initial roles and test users automatically
 @app.on_event("startup")
 def seed_db():
     db = SessionLocal()
     try:
-        if not db.query(Role).first():
-            admin_role = Role(name="Administrator", permissions="all")
-            sales_manager_role = Role(name="Sales Manager", permissions="read,write")
-            sales_executive_role = Role(name="Sales Executive", permissions="read,write", parent_role=sales_manager_role)
-            finance_role = Role(name="Finance Team", permissions="read,write")
-            design_role = Role(name="Design Team", permissions="read,write")
-            
-            db.add_all([admin_role, sales_manager_role, sales_executive_role, finance_role, design_role])
-            db.commit()
-
+        seed_rbac(db)
+        admin_role = db.query(Role).filter(Role.name == "Administrator").first()
+        if not db.query(User).first():
             admin_user = User(
                 name="Admin User",
                 email="admin@example.com",
@@ -87,6 +101,7 @@ def reservation_expiry_loop():
             notifications.process_scheduled_notifications(db)
             communications.process_communication_queue(db)
             reports.process_scheduled_reports(db)
+            governance.process_automatic_backups(db)
         finally:
             db.close()
 

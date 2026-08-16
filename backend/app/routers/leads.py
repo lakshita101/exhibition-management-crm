@@ -347,6 +347,7 @@ def assign_lead(lead_id: int, payload: LeadAssignment, executive: User = Depends
 
 
 @router.patch("/{lead_id}", response_model=LeadResponse)
+@router.put("/{lead_id}", response_model=LeadResponse, include_in_schema=False)
 def update_lead(lead_id: int, payload: LeadUpdate, executive: User = Depends(require_role(["Sales Executive"])), db: Session = Depends(get_db)):
     lead = owned_lead(db, lead_id, executive)
     changes = payload.model_dump(exclude_unset=True, exclude={"allow_duplicate_mobile"})
