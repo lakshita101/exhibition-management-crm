@@ -7,7 +7,7 @@ from fastapi.staticfiles import StaticFiles
 from app.database import Base, apply_compatibility_migrations, engine, SessionLocal
 from app.models import Role, User
 from app.utils import hash_password
-from app.routers import admin, auth, booths, clients, communications, dashboard, documents, exhibitions, invoices, leads, notifications, quotations, tasks
+from app.routers import admin, auth, booths, clients, communications, dashboard, documents, exhibitions, invoices, leads, notifications, quotations, reports, tasks
 from app.dependencies import require_role
 
 reservation_expiry_stop = Event()
@@ -48,6 +48,7 @@ app.include_router(documents.router)
 app.include_router(notifications.router)
 app.include_router(communications.router)
 app.include_router(communications.public_router)
+app.include_router(reports.router)
 
 # Seed initial roles and test users automatically
 @app.on_event("startup")
@@ -85,6 +86,7 @@ def reservation_expiry_loop():
             invoices.sync_overdue(db)
             notifications.process_scheduled_notifications(db)
             communications.process_communication_queue(db)
+            reports.process_scheduled_reports(db)
         finally:
             db.close()
 

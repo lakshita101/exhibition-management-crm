@@ -14,7 +14,7 @@ from app.models import (Exhibition, Invoice, Notification, NotificationDeliveryA
                         NotificationPreference, SalesTask, User)
 
 router = APIRouter(prefix="/api/notifications", tags=["Notification Center"])
-TYPES = ["New Lead Assigned", "Task Reminder", "Meeting Reminder", "Payment Due", "Quotation Approved",
+TYPES = ["New Lead Assigned", "Task Reminder", "Meeting Reminder", "Payment Due", "Approval Required", "Quotation Approved",
          "Booking Confirmed", "Exhibition Reminder", "System Alert"]
 
 
@@ -34,6 +34,8 @@ def preference(db, user_id):
 
 
 def enabled(row, notification_type):
+    if notification_type == "Approval Required":
+        return True
     try: values = json.loads(row.enabled_types) if row.enabled_types else TYPES
     except json.JSONDecodeError: values = TYPES
     return notification_type in values
@@ -68,6 +70,17 @@ def create_notification(db, recipient_id, notification_type, title, message, rel
     if deliver_email and pref.email_enabled:
         db.add(NotificationDeliveryAttempt(notification_id=row.id, channel="Email", status="Pending"))
     return row
+
+
+def notify_managers(db, company_name, action, related_module=None, related_record_id=None, action_url=None, key=None):
+    """Notify every active Sales Manager when an action enters an approval queue."""
+    managers = db.query(User).filter(User.is_active.is_(True), User.role.has(name="Sales Manager")).all()
+    for manager in managers:
+        create_notification(db, manager.id, "Approval Required",
+                            f"Approval required for {company_name} – {action}",
+                            f"{company_name} requires manager approval for {action.lower()}.",
+                            related_module, related_record_id, action_url,
+                            f"{key}:manager:{manager.id}" if key else None)
 
 
 def serialize(row):

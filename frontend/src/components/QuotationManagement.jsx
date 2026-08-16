@@ -27,7 +27,7 @@ export default function QuotationManagement({ user }) {
       setQuotes(list.data); setOptions(opts.data); setError('');
     } catch (requestError) { setError(requestError.response?.data?.detail || 'Unable to load quotations.'); }
   }, [config, filter]);
-  useEffect(() => { const first = setTimeout(load, 100); const timer = setInterval(load, 5000); return () => { clearTimeout(first); clearInterval(timer); }; }, [load]);
+  useEffect(() => { const first = setTimeout(load, 100); const timer = setInterval(load, 3000); return () => { clearTimeout(first); clearInterval(timer); }; }, [load]);
   const open = async (quote) => setSelected((await axios.get(`${API}/${quote.id}`, config())).data);
   const create = () => { setEditing(null); setForm(blank()); setShowForm(true); };
   const edit = async (quote) => { const data = (await axios.get(`${API}/${quote.id}`, config())).data; setEditing(quote); setForm({ client_id: data.client_id, exhibition_id: data.exhibition_id || '', booth_id: data.booth_id || '', issue_date: data.issue_date, expiry_date: data.expiry_date, currency: data.currency, discount: data.discount, notes: data.notes || '', line_items: data.line_items }); setShowForm(true); };

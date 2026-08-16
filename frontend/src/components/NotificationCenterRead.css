@@ -1,16 +1,64 @@
-.notification-item > span:nth-child(2) {
+.notification-copy {
   display: grid;
   flex: 1;
-  gap: 3px;
+  min-width: 0;
+  gap: 4px;
 }
 
-.notification-item > button {
-  align-self: center;
+.notification-popover {
+  width: min(420px, calc(100vw - 24px));
+}
+
+.notification-popover .notification-item,
+.notification-list .notification-item {
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.notification-copy footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 3px;
+}
+
+.notification-copy footer button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   padding: 5px 7px;
   border: 1px solid #bfdbfe;
   border-radius: 6px;
   background: #fff;
   color: #2563eb;
   font-size: 10px;
+  font-weight: 700;
   white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.notification-copy small,
+.notification-copy strong {
+  overflow-wrap: anywhere;
+}
+
+.notification-popover .notification-copy footer {
+  align-items: flex-start;
+  flex-direction: column;
+}
+
+.notification-popover .notification-copy footer button {
+  align-self: flex-start;
+}
+
+.notification-item.unread {
+  cursor: pointer;
+}
+
+.notification-item.unread:hover,
+.notification-item.unread:focus-visible {
+  background: #dbeafe;
+  outline: 2px solid #93c5fd;
+  outline-offset: -2px;
 }

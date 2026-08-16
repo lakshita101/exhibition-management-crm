@@ -115,7 +115,7 @@ def create_exhibition(payload: ExhibitionPayload, manager: User = Depends(requir
 @router.get("/{exhibition_id}")
 def exhibition_detail(exhibition_id: int, user: User = Depends(require_role(ROLES)), db: Session = Depends(get_db)):
     item = get_item(db, exhibition_id); result = serialize(item, db)
-    result["attachments"] = [{"id": row.id, "name": row.original_name, "category": row.category, "created_at": row.created_at} for row in db.query(ExhibitionAttachment).filter_by(exhibition_id=item.id).order_by(ExhibitionAttachment.created_at.desc()).all()]
+    result["attachments"] = [{"id": row.id, "name": row.original_name, "category": row.category, "content_type": row.content_type, "created_at": row.created_at} for row in db.query(ExhibitionAttachment).filter_by(exhibition_id=item.id).order_by(ExhibitionAttachment.created_at.desc()).all()]
     result["exhibitors"] = [{"id": row.id, "client_id": row.client_id, "company_name": row.company_name, "contact_person": row.contact_person, "email": row.email, "stand_number": row.stand_number, "status": row.status} for row in db.query(ExhibitionExhibitor).filter_by(exhibition_id=item.id).order_by(ExhibitionExhibitor.created_at.desc()).all()]
     result["registrations"] = [{"id": row.id, "client_id": row.client_id, "attendee_name": row.attendee_name, "attendee_email": row.attendee_email, "booking_reference": row.booking_reference, "status": row.status, "registered_at": row.registered_at} for row in db.query(ExhibitionRegistration).filter_by(exhibition_id=item.id).order_by(ExhibitionRegistration.registered_at.desc()).all()]
     return result

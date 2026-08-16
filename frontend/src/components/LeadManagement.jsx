@@ -134,7 +134,7 @@ function LeadTable({ leads, loading, openEdit, openActivities, uploadForLead, ar
       <td>{lead.lead_source || '—'}</td>
       <td><span className={`assignee-pill ${lead.assigned_executive ? '' : 'unassigned'}`}>{lead.assigned_executive || 'Not assigned'}</span></td>
       <td><span className={`priority ${lead.priority.toLowerCase()}`}>{lead.priority}</span></td>
-      <td><span className={`status-pill ${lead.status === 'Converted' ? 'converted' : ''} ${lead.status === 'Lost' ? 'lost' : ''}`}>{lead.status}</span></td>
+      <td><span className={`status-pill ${lead.status.toLowerCase().replaceAll(' ','-')}`}>{lead.status}</span></td>
       <td>{money.format(lead.expected_revenue)}</td>
       <td>{lead.follow_up_date ? new Date(lead.follow_up_date).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '—'}</td>
       <td><div className="row-actions"><button className="icon-action" title="Edit" onClick={() => openEdit(lead)}><Edit3 size={15}/></button><button className="icon-action" title="Workflow" onClick={() => openActivities(lead)}><Activity size={15}/></button><label className="icon-action attachment-action" title="Upload attachment"><Paperclip size={15}/><input type="file" accept=".pdf,.jpg,.jpeg,.png,.webp,.docx,.xlsx" onChange={(event) => uploadForLead(event, lead)}/></label><button className="icon-action" title={lead.is_archived ? 'Restore' : 'Archive'} onClick={() => archive(lead)}><Archive size={15}/></button><button className="icon-action danger" title="Delete" onClick={() => remove(lead)}><Trash2 size={15}/></button></div></td>

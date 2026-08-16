@@ -6,6 +6,8 @@ import UserDashboard from './components/UserDashboard';
 import SalesManagerDashboard from './components/SalesManagerDashboard';
 import SalesExecutiveDashboard from './components/SalesExecutiveDashboard';
 import FinanceDashboard from './components/FinanceDashboard';
+import './components/StatusColors.css';
+import './components/ContextualErrors.css';
 
 export default function App() {
   const [user, setUser] = useState(() => {

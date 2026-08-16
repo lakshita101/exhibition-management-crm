@@ -1,0 +1,19 @@
+/* Keep action failures visible above the form/dialog that caused them. */
+:is(.client-alert.error,.comm-alert.error,.doc-alert.error,.exhibition-alert.error,.invoice-alert.error,.lead-message.error,.quote-alert.error,.task-alert.error,.profile-message.error) {
+  position: sticky;
+  z-index: 80;
+  top: 10px;
+  box-sizing: border-box;
+}
+
+body:has(:is(.client-modal,.comm-modal,.doc-modal,.ex-modal,.invoice-modal,.lead-modal,.quote-modal,.task-modal))
+  :is(.client-alert.error,.comm-alert.error,.doc-alert.error,.exhibition-alert.error,.invoice-alert.error,.lead-message.error,.quote-alert.error,.task-alert.error) {
+  position: fixed;
+  z-index: 115;
+  top: 72px;
+  left: 50%;
+  width: min(900px, calc(100% - 48px));
+  margin: 0;
+  transform: translateX(-50%);
+  box-shadow: 0 8px 28px #0f172a26;
+}

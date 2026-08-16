@@ -11,6 +11,7 @@ import TaskCalendar from './TaskCalendar';
 import DocumentManagement from './DocumentManagement';
 import NotificationCenter from './NotificationCenter';
 import CommunicationManagement from './CommunicationManagement';
+import ReportsAnalytics from './ReportsAnalytics';
 import './SalesManagerDashboard.css';
 
 export default function SalesManagerDashboard({ user, onLogout, onUserUpdated }) {
@@ -29,6 +30,7 @@ export default function SalesManagerDashboard({ user, onLogout, onUserUpdated })
         <button onClick={() => setView('tasks')} style={{ ...styles.navItem, ...(view === 'tasks' ? styles.navActive : {}) }}><ClipboardCheck size={19} /> Tasks & calendar</button>
         <button onClick={() => setView('documents')} style={{ ...styles.navItem, ...(view === 'documents' ? styles.navActive : {}) }}><FolderLock size={19} /> Documents</button>
         <button onClick={() => setView('communications')} style={{ ...styles.navItem, ...(view === 'communications' ? styles.navActive : {}) }}><MessagesSquare size={19} /> Communications</button>
+        <button onClick={() => setView('reports')} style={{ ...styles.navItem, ...(view === 'reports' ? styles.navActive : {}) }}><BarChart3 size={19} /> Reports & analytics</button>
         <button onClick={() => setView('profile')} style={{ ...styles.navItem, ...(view === 'profile' ? styles.navActive : {}) }}><UserRound size={19} /> My profile</button>
         <div style={styles.access}><ShieldCheck size={17} /><span>Sales Manager access</span></div>
         <button onClick={onLogout} style={styles.logout}><LogOut size={18} /> Sign out</button>
@@ -42,7 +44,7 @@ export default function SalesManagerDashboard({ user, onLogout, onUserUpdated })
           </div>
           <div style={{display:'flex',alignItems:'center',gap:10}}><NotificationCenter/><button onClick={() => setView('profile')} style={styles.avatar} aria-label="Open profile">{photoUrl ? <img src={photoUrl} alt="" style={styles.avatarImage} /> : user?.name?.charAt(0) || 'S'}</button></div>
         </header>
-        {view === 'dashboard' ? <BusinessDashboard /> : view === 'clients' ? <ClientManagement /> : view === 'exhibitions' ? <ExhibitionManagement user={user} /> : view === 'booths' ? <BoothManagement user={user} /> : view === 'quotations' ? <QuotationManagement user={user} /> : view === 'invoices' ? <InvoiceManagement user={user} /> : view === 'tasks' ? <TaskCalendar user={user} /> : view === 'documents' ? <DocumentManagement /> : view === 'communications' ? <CommunicationManagement /> : <ManagerProfile user={user} onUserUpdated={onUserUpdated} />}
+        {view === 'dashboard' ? <BusinessDashboard /> : view === 'clients' ? <ClientManagement /> : view === 'exhibitions' ? <ExhibitionManagement user={user} /> : view === 'booths' ? <BoothManagement user={user} /> : view === 'quotations' ? <QuotationManagement user={user} /> : view === 'invoices' ? <InvoiceManagement user={user} /> : view === 'tasks' ? <TaskCalendar user={user} /> : view === 'documents' ? <DocumentManagement /> : view === 'communications' ? <CommunicationManagement /> : view === 'reports' ? <ReportsAnalytics user={user} /> : <ManagerProfile user={user} onUserUpdated={onUserUpdated} />}
       </main>
     </div>
   );

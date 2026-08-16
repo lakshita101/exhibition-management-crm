@@ -713,3 +713,41 @@ class SecureDocumentLink(Base):
     download_count = Column(Integer, nullable=False, default=0)
     revoked_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+
+class ReportHistory(Base):
+    __tablename__ = "report_history"
+    id = Column(Integer, primary_key=True, index=True)
+    report_code = Column(String(40), unique=True, nullable=True, index=True)
+    report_key = Column(String(80), nullable=False, index=True)
+    report_title = Column(String(150), nullable=False)
+    filters_json = Column(Text, nullable=True)
+    snapshot_json = Column(Text, nullable=True)
+    export_format = Column(String(10), nullable=False)
+    requested_by = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    row_count = Column(Integer, nullable=False, default=0)
+    generated_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False, index=True)
+    requester = relationship("User")
+
+
+class ScheduledReport(Base):
+    __tablename__ = "scheduled_reports"
+    id = Column(Integer, primary_key=True, index=True)
+    schedule_code = Column(String(40), unique=True, nullable=True, index=True)
+    report_key = Column(String(80), nullable=False, index=True)
+    filters_json = Column(Text, nullable=True)
+    export_format = Column(String(10), nullable=False, default="PDF")
+    frequency = Column(String(20), nullable=False)
+    delivery_time = Column(String(5), nullable=False, default="09:00")
+    recipients = Column(Text, nullable=False)
+    timezone = Column(String(60), nullable=False, default="Asia/Kolkata")
+    is_active = Column(Boolean, nullable=False, default=True, index=True)
+    schedule_status = Column(String(20), nullable=False, default="Active", index=True)
+    next_run_at = Column(DateTime, nullable=True, index=True)
+    last_run_at = Column(DateTime, nullable=True)
+    last_status = Column(String(30), nullable=True)
+    last_error = Column(Text, nullable=True)
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow, nullable=False)
+    creator = relationship("User")

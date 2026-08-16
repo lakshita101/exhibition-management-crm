@@ -18,7 +18,7 @@ from app.dependencies import require_role
 from app.models import (Booth, BoothBooking, Client, ClientQuotation, Exhibition, Invoice,
                         InvoiceLineItem, QuotationDeliveryLog, QuotationLineItem, QuotationRevision,
                         QuotationResponseToken, QuotationStatusHistory, User)
-from app.routers.notifications import create_notification
+from app.routers.notifications import create_notification, notify_managers
 
 router = APIRouter(prefix="/api/quotations", tags=["Quotation Management"])
 public_router = APIRouter(prefix="/api/quotation-response", tags=["Quotation Client Response"])
@@ -134,13 +134,13 @@ def convert_accepted_quote(db,quote,actor):
         booking=BoothBooking(booth_id=booth.id,client_id=quote.client_id,sales_executive_id=quote.sales_executive_id,status="Payment Pending",total_price=quote.subtotal,gst_amount=quote.gst_amount,discount=quote.discount,final_price=quote.amount);db.add(booking);db.flush();booking.booking_code=f"BOOTH-BOOK-{booking.id:06d}";quote.booth_booking_id=booking.id;booking.quotation_id=quote.id
     invoice=db.query(Invoice).filter((Invoice.id==booking.invoice_id) | (Invoice.quotation_id==quote.id)).first()
     if not invoice:
-        invoice=Invoice(invoice_number="PENDING",client_id=quote.client_id,quotation_id=quote.id,exhibition=db.query(Exhibition).filter_by(id=quote.exhibition_id).first().name if quote.exhibition_id else None,amount=quote.amount,subtotal=quote.subtotal,gst_amount=quote.gst_amount,discount=quote.discount,balance_due=quote.amount,paid_amount=0,currency=quote.currency,status="Generated",invoice_date=date.today(),due_date=date.today().fromordinal(date.today().toordinal()+15),issued_at=datetime.utcnow(),generated_at=datetime.utcnow(),booth_booking_id=booking.id);db.add(invoice);db.flush();invoice.invoice_number=f"INV-{datetime.utcnow().year}-{invoice.id:06d}";booking.invoice_id=invoice.id
+        invoice=Invoice(invoice_number="PENDING",client_id=quote.client_id,quotation_id=quote.id,exhibition=db.query(Exhibition).filter_by(id=quote.exhibition_id).first().name if quote.exhibition_id else None,amount=quote.amount,subtotal=quote.subtotal,gst_amount=quote.gst_amount,discount=quote.discount,balance_due=quote.amount,paid_amount=0,currency=quote.currency,status="Generated",invoice_date=date.today(),due_date=date.today().fromordinal(date.today().toordinal()+7),issued_at=datetime.utcnow(),generated_at=datetime.utcnow(),booth_booking_id=booking.id);db.add(invoice);db.flush();invoice.invoice_number=f"INV-{datetime.utcnow().year}-{invoice.id:06d}";booking.invoice_id=invoice.id
         for line in db.query(QuotationLineItem).filter_by(quotation_id=quote.id).all(): db.add(InvoiceLineItem(invoice_id=invoice.id,description=line.service+(f" — {line.description}" if line.description else ""),quantity=line.quantity,unit_price=line.unit_price,gst_rate=line.gst_rate,line_total=line.line_total))
     else:
         invoice.quotation_id=quote.id;invoice.booth_booking_id=booking.id
         invoice.subtotal=quote.subtotal;invoice.gst_amount=quote.gst_amount;invoice.discount=quote.discount
         invoice.amount=quote.amount;invoice.balance_due=money(quote.amount)-money(invoice.paid_amount);invoice.currency=quote.currency
-        if invoice.status=="Pending": invoice.status="Generated";invoice.generated_at=invoice.generated_at or datetime.utcnow();invoice.invoice_date=invoice.invoice_date or date.today();invoice.due_date=invoice.due_date or date.today().fromordinal(date.today().toordinal()+15)
+        if invoice.status=="Pending": invoice.status="Generated";invoice.generated_at=invoice.generated_at or datetime.utcnow();invoice.invoice_date=invoice.invoice_date or date.today();invoice.due_date=invoice.due_date or date.today().fromordinal(date.today().toordinal()+7)
     quote.status="Converted";quote.converted_at=datetime.utcnow();history(db,quote,actor,"Converted","Booking and invoice generated")
 
 
@@ -213,7 +213,10 @@ def duplicate_quote(quote_id:int,user:User=Depends(require_role(["Sales Executiv
 def submit(quote_id:int,user:User=Depends(require_role(["Sales Executive"])),db:Session=Depends(get_db)):
     quote=get_quote(db,quote_id,user)
     if quote.status not in {"Draft","Rejected"}: raise HTTPException(status_code=409,detail="Quotation cannot be submitted from its current status")
-    quote.status="Pending Approval";history(db,quote,user,quote.status);db.commit();return serialize(db,quote)
+    quote.status="Pending Approval";history(db,quote,user,quote.status)
+    client=db.query(Client).filter_by(id=quote.client_id).first()
+    notify_managers(db,client.company_name if client else "Client",f"Quotation {quote.quotation_number}","Quotation",quote.id,"/quotations",f"quotation-approval:{quote.id}:{quote.revision_number}")
+    db.commit();return serialize(db,quote)
 
 
 @router.post("/{quote_id}/approve")

@@ -7,6 +7,8 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy import func
 
 from app.database import get_db
 from app.dependencies import require_role
@@ -119,7 +121,7 @@ def client_detail(client_id: int, user: User = Depends(require_role(["Sales Exec
     result = serialize(client)
     result["contacts"] = [{"id": c.id, "name": c.name, "designation": c.designation, "email": c.email, "mobile": c.mobile, "is_primary": c.is_primary} for c in db.query(ClientContact).filter_by(client_id=client.id).all()]
     result["communications"] = [{"id": c.id, "type": c.communication_type, "summary": c.summary, "actor": c.actor.name, "created_at": c.created_at} for c in db.query(ClientCommunication).filter_by(client_id=client.id).order_by(ClientCommunication.created_at.desc()).all()]
-    result["attachments"] = [{"id": a.id, "name": a.original_name, "category": a.category, "size_bytes": a.size_bytes, "created_at": a.created_at} for a in db.query(ClientAttachment).filter_by(client_id=client.id).order_by(ClientAttachment.created_at.desc()).all()]
+    result["attachments"] = [{"id": a.id, "name": a.original_name, "category": a.category, "content_type": a.content_type, "size_bytes": a.size_bytes, "created_at": a.created_at} for a in db.query(ClientAttachment).filter_by(client_id=client.id).order_by(ClientAttachment.created_at.desc()).all()]
     result["exhibitions"] = [{"id": link.id, "exhibition_id": exhibition.id, "name": exhibition.name, "notes": link.notes} for link, exhibition in db.query(ClientExhibition, Exhibition).join(Exhibition, Exhibition.id == ClientExhibition.exhibition_id).filter(ClientExhibition.client_id == client.id).all()]
     result["quotations"] = [{"id": q.id, "number": q.quotation_number, "amount": float(q.amount), "status": q.status, "issued_at": q.issued_at} for q in db.query(ClientQuotation).filter_by(client_id=client.id).order_by(ClientQuotation.issued_at.desc()).all()]
     result["payments"] = [{"id": i.id, "invoice_number": i.invoice_number, "amount": float(i.amount), "paid_amount": float(i.paid_amount), "status": i.status, "issued_at": i.issued_at} for i in db.query(Invoice).filter_by(client_id=client.id).order_by(Invoice.issued_at.desc()).all()]
@@ -140,10 +142,19 @@ def update_client(client_id: int, payload: ClientUpdate, user: User = Depends(re
         raise HTTPException(status_code=422, detail="Status must be Active or Inactive")
     if "assigned_to" in changes and user.role.name != "Sales Manager":
         changes.pop("assigned_to")
+    if changes.get("email"):
+        duplicate = db.query(Client).filter(Client.id != client.id, func.lower(Client.email) == str(changes["email"]).strip().lower()).first()
+        if duplicate:
+            raise HTTPException(status_code=409, detail=f"Email address is already used by client {duplicate.client_code or duplicate.company_name}")
     for key, value in changes.items():
         setattr(client, key, str(value).lower() if key == "email" and value else value)
     db.add(ClientCommunication(client_id=client.id, actor_id=user.id, communication_type="Profile Update", summary="Client profile updated"))
-    db.commit(); db.refresh(client)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Client email addresses must be unique")
+    db.refresh(client)
     return serialize(client)
 
 

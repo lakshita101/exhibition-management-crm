@@ -23,6 +23,7 @@ import TaskCalendar from './TaskCalendar';
 import DocumentManagement from './DocumentManagement';
 import NotificationCenter from './NotificationCenter';
 import CommunicationManagement from './CommunicationManagement';
+import ReportsAnalytics from './ReportsAnalytics';
 
 const navigation = [
   { label: 'Overview', icon: LayoutDashboard, active: true },
@@ -89,7 +90,7 @@ export default function AdminDashboard({ user, onLogout, onUserUpdated }) {
           </div>
         </header>
 
-        {view === 'Users' ? <UserManagement /> : view === 'Invoices' ? <InvoiceManagement user={user} /> : view === 'Tasks & calendar' ? <TaskCalendar user={user} /> : view === 'Documents' ? <DocumentManagement /> : view === 'Communications' ? <CommunicationManagement /> : view === 'My profile' ? <ManagerProfile user={user} onUserUpdated={onUserUpdated} /> : <>
+        {view === 'Users' ? <UserManagement /> : view === 'Invoices' ? <InvoiceManagement user={user} /> : view === 'Tasks & calendar' ? <TaskCalendar user={user} /> : view === 'Documents' ? <DocumentManagement /> : view === 'Communications' ? <CommunicationManagement /> : view === 'Reports' ? <ReportsAnalytics user={user} /> : view === 'My profile' ? <ManagerProfile user={user} onUserUpdated={onUserUpdated} /> : <>
         <section style={styles.notice}><ShieldCheck size={20} /><span>{status}</span></section>
         <section style={styles.cards}>
           <Metric label="Total users" value="1,248" detail="+12% this month" tone="#2563eb" />

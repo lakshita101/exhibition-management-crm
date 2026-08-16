@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import require_role
-from app.routers.notifications import create_notification
+from app.routers.notifications import create_notification, notify_managers
 from app.models import (Booth, BoothAttachment, BoothAuditLog, BoothBooking, BoothCategory,
                         Client, ClientQuotation, Exhibition, Invoice, QuotationLineItem,
                         QuotationStatusHistory, User)
@@ -48,10 +48,12 @@ class BoothPayload(BaseModel):
 
     @model_validator(mode="after")
     def discount_is_valid(self):
+        # Area is authoritative from physical dimensions, never manual input.
+        self.area = money(self.width * self.length)
         subtotal = self.area * self.price_per_sqm
         gst = subtotal * self.gst_rate / Decimal("100")
-        if self.discount > subtotal + gst:
-            raise ValueError("Discount cannot exceed the GST-inclusive price")
+        if self.discount >= subtotal + gst:
+            raise ValueError("Discount must be less than 100% of the GST-inclusive price")
         return self
 
 
@@ -103,6 +105,11 @@ class SplitPart(BaseModel):
     def normalize_booth_number(cls, value):
         return value.strip()
 
+    @model_validator(mode="after")
+    def calculate_area(self):
+        self.area = money(self.width * self.length)
+        return self
+
 
 class SplitPayload(BaseModel):
     parts: list[SplitPart] = Field(min_length=2)
@@ -115,7 +122,7 @@ def money(value):
 def pricing(area, rate, discount, gst_rate):
     total = money(Decimal(area) * Decimal(rate)); discount = money(discount)
     gst = money(total * Decimal(gst_rate) / Decimal("100"))
-    if discount > total + gst: raise HTTPException(status_code=422, detail="Discount cannot exceed the GST-inclusive price")
+    if discount >= total + gst: raise HTTPException(status_code=422, detail="Discount must be less than 100% of the GST-inclusive price")
     return total, gst, money(total + gst - discount)
 
 
@@ -303,7 +310,9 @@ def reserve_booth(booth_id:int,payload:ReservePayload,executive:User=Depends(req
     db.add(QuotationLineItem(quotation_id=quote.id,service="Booth Rental",description=f"{booth.exhibition.name} · Hall {booth.hall_number} · Booth {booth.booth_number}",quantity=booth.area,unit="Sq. m.",unit_price=booth.price_per_sqm,discount=discount,gst_rate=booth.gst_rate,tax_amount=gst,line_total=final))
     db.add(QuotationStatusHistory(quotation_id=quote.id,actor_id=executive.id,status="Pending Approval",comments="Automatically generated from booth reservation and submitted for manager approval"))
     invoice=Invoice(invoice_number=f"INV-BOOTH-{booking.id:06d}",client_id=client.id,exhibition=booth.exhibition.name,amount=final,paid_amount=0,status="Draft",due_at=expires,booth_booking_id=booking.id);db.add(invoice);db.flush();booking.quotation_id=quote.id;booking.invoice_id=invoice.id
-    db.refresh(booth);audit(db,booth,executive,"reserved",{"booking":booking.booking_code,"client":client.company_name,"expires_at":expires,"quotation":quote.quotation_number,"invoice":invoice.invoice_number});db.commit();db.refresh(booth);return serialize(booth)
+    db.refresh(booth);audit(db,booth,executive,"reserved",{"booking":booking.booking_code,"client":client.company_name,"expires_at":expires,"quotation":quote.quotation_number,"invoice":invoice.invoice_number})
+    notify_managers(db,client.company_name,f"Booth reservation quotation {quote.quotation_number}","Quotation",quote.id,"/quotations",f"booth-quotation-approval:{quote.id}")
+    db.commit();db.refresh(booth);return serialize(booth)
 
 
 @router.post("/{booth_id}/cancel")
@@ -344,9 +353,17 @@ def merge_booths(payload:MergePayload,user:User=Depends(require_role(MANAGERS)),
     booths=db.query(Booth).filter(Booth.id.in_(payload.booth_ids)).all()
     if len(booths)!=len(set(payload.booth_ids)): raise HTTPException(status_code=404,detail="One or more booths were not found")
     first=booths[0]
-    if any(row.exhibition_id!=first.exhibition_id or row.hall_number!=first.hall_number or row.availability_status!="Available" for row in booths): raise HTTPException(status_code=409,detail="Only available booths in the same exhibition and hall can be merged")
+    if any(row.exhibition_id!=first.exhibition_id or row.hall_number!=first.hall_number for row in booths): raise HTTPException(status_code=409,detail="Adjacent booths must belong to the same exhibition and hall")
+    if any(row.availability_status!="Available" or row.booking_status!="Available" or row.is_archived for row in booths): raise HTTPException(status_code=409,detail="Only available, unarchived booths without bookings can be merged")
+    if db.query(BoothBooking).filter(BoothBooking.booth_id.in_(payload.booth_ids),BoothBooking.status.in_(ACTIVE_BOOKING_STATUSES)).first(): raise HTTPException(status_code=409,detail="A selected booth has an active reservation or booking")
+    if any(row.category_id!=first.category_id or money(row.price_per_sqm)!=money(first.price_per_sqm) or money(row.gst_rate)!=money(first.gst_rate) for row in booths): raise HTTPException(status_code=409,detail="Adjacent booths must have the same category, price per sq. m., and GST rate")
     ensure_adjacent_booths(booths)
-    area=sum((Decimal(row.area) for row in booths),Decimal(0));width=sum((Decimal(row.width) for row in booths),Decimal(0));length=max(Decimal(row.length) for row in booths);discount=sum((Decimal(row.discount) for row in booths),Decimal(0));total,gst,final=pricing(area,first.price_per_sqm,discount,first.gst_rate)
+    equal_lengths=len({money(row.length) for row in booths})==1;equal_widths=len({money(row.width) for row in booths})==1
+    if not equal_lengths and not equal_widths: raise HTTPException(status_code=409,detail="Adjacent booths must have equal lengths or equal widths so their edges align")
+    area=sum((Decimal(row.area) for row in booths),Decimal(0))
+    width=sum((Decimal(row.width) for row in booths),Decimal(0)) if equal_lengths else Decimal(first.width)
+    length=Decimal(first.length) if equal_lengths else sum((Decimal(row.length) for row in booths),Decimal(0))
+    discount=sum((Decimal(row.discount) for row in booths),Decimal(0));total,gst,final=pricing(area,first.price_per_sqm,discount,first.gst_rate)
     merged=Booth(exhibition_id=first.exhibition_id,hall_number=first.hall_number,booth_number=payload.booth_number,category_id=first.category_id,area=area,width=width,length=length,price_per_sqm=first.price_per_sqm,total_price=total,gst_rate=first.gst_rate,gst_amount=gst,discount=discount,final_price=final,availability_status="Available",booking_status="Available")
     db.add(merged)
     try: db.flush()

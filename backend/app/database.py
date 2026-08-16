@@ -190,3 +190,9 @@ def apply_compatibility_migrations():
         for column_name in ("event_start_at", "event_end_at"):
             if communication_columns and column_name not in communication_columns:
                 connection.execute(text(f"ALTER TABLE outbound_communications ADD COLUMN {column_name} DATETIME"))
+        report_columns = {column["name"] for column in inspector.get_columns("report_history")} if "report_history" in table_names else set()
+        if report_columns and "snapshot_json" not in report_columns:
+            connection.execute(text("ALTER TABLE report_history ADD COLUMN snapshot_json TEXT"))
+        schedule_columns = {column["name"] for column in inspector.get_columns("scheduled_reports")} if "scheduled_reports" in table_names else set()
+        if schedule_columns and "schedule_status" not in schedule_columns:
+            connection.execute(text("ALTER TABLE scheduled_reports ADD COLUMN schedule_status VARCHAR(20) NOT NULL DEFAULT 'Active'"))

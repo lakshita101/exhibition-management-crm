@@ -1,0 +1,44 @@
+.booth-form-error {
+  grid-column: 1 / -1;
+  padding: 10px 12px;
+  border: 1px solid #fecdd3;
+  border-radius: 8px;
+  background: #fff1f2;
+  color: #be123c;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.booth-detail-error {
+  margin: 14px 17px 0;
+  padding: 10px 12px;
+  border: 1px solid #fecdd3;
+  border-radius: 8px;
+  background: #fff1f2;
+  color: #be123c;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.booth-tile .booth-tile-actions {
+  display: flex;
+  gap: 4px;
+  margin-top: 10px;
+}
+
+.booth-tile .booth-tile-actions button {
+  display: grid;
+  place-items: center;
+  min-height: 28px;
+  padding: 5px 7px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: #fff;
+  color: #334155;
+  cursor: pointer;
+}
+
+.booth-tile .booth-tile-actions button:first-child {
+  padding-inline: 9px;
+  color: #1d4ed8;
+}

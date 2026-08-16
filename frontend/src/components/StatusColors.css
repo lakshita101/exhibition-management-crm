@@ -1,0 +1,41 @@
+/* Shared semantic status palette used by every workspace. */
+:is(.status-pill,.booth-status,.invoice-status,.i-status,.q-status,.ex-status,.comm-status) {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  padding: 5px 8px;
+  border-radius: 999px;
+  font-weight: 700;
+}
+
+:is(.status-pill,.booth-status,.invoice-status,.i-status,.q-status,.ex-status,.comm-status):is(.completed,.paid,.confirmed,.converted,.accepted,.approved,.won,.available) {
+  background: #dcfce7 !important;
+  color: #15803d !important;
+}
+
+:is(.status-pill,.booth-status,.invoice-status,.i-status,.q-status,.ex-status,.comm-status):is(.cancelled,.canceled,.rejected,.failed,.lost,.overdue,.expired,.refunded) {
+  background: #fee2e2 !important;
+  color: #dc2626 !important;
+}
+
+:is(.status-pill,.booth-status,.invoice-status,.i-status,.q-status,.ex-status,.comm-status):is(.pending,.payment-pending,.pending-approval,.partial,.partially-paid,.reserved) {
+  background: #fef3c7 !important;
+  color: #a16207 !important;
+}
+
+:is(.status-pill,.booth-status,.invoice-status,.i-status,.q-status,.ex-status,.comm-status):is(.draft,.archived) {
+  background: #e2e8f0 !important;
+  color: #475569 !important;
+}
+
+:is(.status-pill,.booth-status,.invoice-status,.i-status,.q-status,.ex-status,.comm-status):is(.new,.assigned,.contacted,.follow-up,.meeting-scheduled,.proposal-sent,.negotiation,.active,.occupied,.generated,.sent,.queued,.scheduled,.sending,.upcoming,.ongoing) {
+  background: #dbeafe !important;
+  color: #1d4ed8 !important;
+}
+
+.booth-tile:is(.completed,.confirmed)>span { background:#dcfce7 !important;color:#15803d !important; }
+.booth-tile:is(.cancelled)>span { background:#fee2e2 !important;color:#dc2626 !important; }
+.booth-tile:is(.reserved,.payment-pending)>span { background:#fef3c7 !important;color:#a16207 !important; }
+.booth-tile.available>span { background:#dcfce7 !important;color:#15803d !important; }
+.booth-tile.booked>span,.booth-status.booked { background:#ede9fe !important;color:#6d28d9 !important; }
+.booth-tile.occupied>span { background:#dbeafe !important;color:#1d4ed8 !important; }
