@@ -9,7 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from app.database import Base, apply_compatibility_migrations, engine, SessionLocal
 from app.models import Role, User
 from app.utils import hash_password
-from app.routers import admin, auth, booths, clients, communications, dashboard, documents, exhibitions, governance, invoices, leads, notifications, quotations, reports, tasks
+from app.routers import admin, auth, booths, clients, communications, dashboard, designs, documents, exhibitions, governance, invoices, leads, notifications, quotations, reports, tasks
 from app.dependencies import require_role
 from app.rbac import seed_rbac
 from app.security import SecurityMiddleware
@@ -55,6 +55,7 @@ app.include_router(communications.router)
 app.include_router(communications.public_router)
 app.include_router(reports.router)
 app.include_router(governance.router)
+app.include_router(designs.router)
 
 
 @app.exception_handler(HTTPException)
@@ -88,6 +89,8 @@ def seed_db():
             )
             db.add(admin_user)
             db.commit()
+        from app.design_service import reconcile_confirmed_bookings
+        reconcile_confirmed_bookings(db)
     finally:
         db.close()
 

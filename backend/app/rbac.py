@@ -6,7 +6,7 @@ ACTIONS = ("create", "read", "update", "delete", "approve", "export", "print", "
 MODULES = (
     "dashboard", "users", "roles", "leads", "clients", "exhibitions", "booths",
     "quotations", "invoices", "payments", "tasks", "documents", "notifications",
-    "communications", "reports", "audit", "settings", "backups",
+    "communications", "reports", "designs", "audit", "settings", "backups",
 )
 
 ROLE_PERMISSIONS = {
@@ -14,12 +14,13 @@ ROLE_PERMISSIONS = {
     "Managing Director": {
         "dashboard.read", "clients.read", "exhibitions.read", "booths.read",
         "quotations.read", "invoices.read", "payments.read", "reports.read",
-        "reports.export", "reports.print", "audit.read",
+        "reports.export", "reports.print", "designs.read", "audit.read",
     },
     "Sales Manager": {
         "dashboard.read", "leads.*", "clients.*", "exhibitions.*", "booths.*",
         "quotations.*", "invoices.read", "invoices.approve", "tasks.*",
         "documents.*", "notifications.read", "communications.*", "reports.*",
+        "designs.*",
     },
     "Sales Executive": {
         "dashboard.read", "leads.*", "clients.read", "clients.update",
@@ -27,6 +28,7 @@ ROLE_PERMISSIONS = {
         "quotations.create", "quotations.read", "quotations.update",
         "invoices.read", "tasks.*", "documents.*", "notifications.read",
         "communications.create", "communications.read", "reports.read", "reports.export",
+        "designs.read", "designs.update",
     },
     "Finance Team": {
         "dashboard.read", "clients.read", "quotations.read", "invoices.*",
@@ -36,7 +38,7 @@ ROLE_PERMISSIONS = {
     "Design Team": {
         "dashboard.read", "exhibitions.read", "booths.read", "booths.update",
         "tasks.*", "documents.*", "notifications.read", "communications.read",
-        "reports.read", "reports.export",
+        "reports.read", "reports.export", "designs.*",
     },
 }
 

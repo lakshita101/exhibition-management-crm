@@ -79,12 +79,13 @@ def login(request_data: schemas.LoginRequest, request: Request, db: Session = De
     db.commit()
 
     # Generate JWT tokens
-    token_payload = {"sub": str(user.id), "role": user.role.name}
+    session_code = uuid.uuid4().hex
+    token_payload = {"sub": str(user.id), "role": user.role.name, "sid": session_code}
     access_token = utils.create_access_token(token_payload)
     refresh_token = utils.create_refresh_token(token_payload)
     refresh_payload = utils.decode_token(refresh_token)
     db.add(UserSession(
-        session_code=uuid.uuid4().hex,
+        session_code=session_code,
         user_id=user.id,
         refresh_token_hash=hashlib.sha256(refresh_token.encode()).hexdigest(),
         ip_address=client_ip,
@@ -180,10 +181,19 @@ def refresh_token(body: schemas.RefreshTokenRequest, db: Session = Depends(get_d
 
     if not user or not user.is_active:
         raise HTTPException(status_code=404, detail="User not found")
+    if payload.get("sid") and payload["sid"] != session.session_code:
+        raise HTTPException(status_code=401, detail="Refresh token does not belong to this session")
+
+    # Rotate refresh tokens so a previously used token cannot be replayed.
+    token_payload = {"sub": str(user.id), "role": user.role.name, "sid": session.session_code}
+    new_access_token = utils.create_access_token(token_payload)
+    new_refresh_token = utils.create_refresh_token(token_payload)
+    new_refresh_payload = utils.decode_token(new_refresh_token)
+    session.refresh_token_hash = hashlib.sha256(new_refresh_token.encode()).hexdigest()
     session.last_seen_at = datetime.utcnow()
+    session.expires_at = datetime.utcfromtimestamp(new_refresh_payload["exp"])
     db.commit()
-    new_access_token = utils.create_access_token({"sub": str(user.id), "role": user.role.name})
-    return {"access_token": new_access_token, "token_type": "bearer"}
+    return {"access_token": new_access_token, "refresh_token": new_refresh_token, "token_type": "bearer"}
 
 @router.post("/logout")
 def logout(body: schemas.RefreshTokenRequest, request: Request, db: Session = Depends(get_db)):

@@ -61,7 +61,6 @@ export default function LeadSalesSummary() {
         <div>
           <p style={styles.eyebrow}>SALES OVERVIEW</p>
           <h2 style={styles.title}>Lead sales summary</h2>
-          <p style={styles.description}>Live totals from the leads database, filtered to your authorized access.</p>
         </div>
         <span style={styles.refresh}><RefreshCw size={14} style={loading ? styles.spinning : undefined} /> {loading ? 'Updating…' : `Updated ${lastRefreshed}`}</span>
       </div>
@@ -73,7 +72,7 @@ export default function LeadSalesSummary() {
       {error ? <p style={styles.error}>{error}</p> : <div style={styles.metricGrid}>{items.map(({ label, value, icon: Icon, tone, background }) => <article key={label} style={styles.metric}><span style={{ ...styles.metricIcon, color: tone, background }}><Icon size={19} /></span><p style={styles.metricLabel}>{label}</p><strong style={styles.metricValue}>{value.toLocaleString()}</strong></article>)}</div>}
       {!error && summary && <div style={styles.charts}>
         <article style={styles.chartPanel}>
-          <div style={styles.chartHeader}><div><h3 style={styles.chartTitle}>Lead status</h3><p style={styles.chartSubtitle}>Current pipeline distribution</p></div><BarChartLegend /></div>
+          <div style={styles.chartHeader}><div><h3 style={styles.chartTitle}>Lead status</h3></div><BarChartLegend /></div>
           <div style={styles.bars}>{chartItems.map((item) => <div key={item.label} style={styles.barRow}><span style={styles.barLabel}>{item.label}</span><div style={styles.barTrack}><span style={{ ...styles.barFill, width: `${(item.value / chartMax) * 100}%`, background: item.color }} /></div><strong style={styles.barValue}>{item.value.toLocaleString()}</strong></div>)}</div>
         </article>
         <article style={styles.conversionPanel}>

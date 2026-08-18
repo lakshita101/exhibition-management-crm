@@ -91,7 +91,7 @@ export default function UserDashboard({ user, onLogout, onUserUpdated }) {
   return (
     <main style={styles.page}>
       <header style={styles.header}>
-        <div style={styles.brand}><ShieldCheck size={24} /> Dashboard</div>
+        <div style={styles.brand}><ShieldCheck size={24} /> Globesctive CRM</div>
         <div style={styles.headerActions}>
           <NotificationCenter />
           <button onClick={() => { setShowKpis((value) => !value); setShowReports(false); setShowProfile(false); }} style={styles.profileButton}><BarChart3 size={18} /> KPIs</button>
@@ -103,7 +103,6 @@ export default function UserDashboard({ user, onLogout, onUserUpdated }) {
       <section style={styles.content}>
         <p style={styles.eyebrow}>YOUR DASHBOARD</p>
         <h1 style={styles.title}>Welcome, {user.name}</h1>
-        <p style={styles.subtitle}>You are signed in and your account is active.</p>
 
         {showKpis && <KpiDashboard />}
         {showReports && <ReportsAnalytics user={user} />}

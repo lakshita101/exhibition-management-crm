@@ -81,18 +81,17 @@ export default function BusinessDashboard() {
       <label>To<input type="date" value={filters.endDate} min={filters.startDate || undefined} onChange={(event) => setFilters((value) => ({ ...value, endDate: event.target.value }))} /></label>
       <label>Exhibition<select value={filters.exhibition} onChange={(event) => setFilters((value) => ({ ...value, exhibition: event.target.value }))}><option value="all">All exhibitions</option>{data.exhibitions.map((item) => <option key={item}>{item}</option>)}</select></label>
       {(filters.startDate || filters.endDate || filters.exhibition !== 'all') && <button onClick={() => setFilters({ startDate: '', endDate: '', exhibition: 'all' })}>Clear filters</button>}
-      <span className="filter-scope">Date range and exhibition filters apply to every chart</span>
     </div>
     {error && <div className="dashboard-error" role="alert">{error}</div>}
     {!error && <>
       <div className="summary-groups">{groups.map((group) => <SummaryGroup key={group.key} group={group} values={data[group.key] || {}} />)}</div>
       <div className="charts-grid">
-        <ChartCard title="Monthly sales" subtitle="Converted leads by month"><BarChart data={data.charts.monthly_sales || []} /></ChartCard>
-        <ChartCard title="Revenue trend" subtitle="Collected revenue by month"><LineChart data={data.charts.revenue_trend || []} currencyValues /></ChartCard>
-        <ChartCard title="Lead conversion funnel" subtitle="Pipeline movement"><FunnelChart data={data.charts.lead_conversion_funnel || []} /></ChartCard>
-        <ChartCard title="Executive performance" subtitle="Assigned leads and conversions"><ExecutiveChart data={data.charts.executive_performance || []} /></ChartCard>
-        <ChartCard title="Exhibition revenue" subtitle="Collected revenue by exhibition"><BarChart data={data.charts.exhibition_revenue || []} currencyValues /></ChartCard>
-        <ChartCard title="Payment status" subtitle="Outstanding balance by status"><DonutChart data={data.charts.payment_status || []} /></ChartCard>
+        <ChartCard title="Monthly sales"><BarChart data={data.charts.monthly_sales || []} /></ChartCard>
+        <ChartCard title="Revenue trend"><LineChart data={data.charts.revenue_trend || []} currencyValues /></ChartCard>
+        <ChartCard title="Lead conversion funnel"><FunnelChart data={data.charts.lead_conversion_funnel || []} /></ChartCard>
+        <ChartCard title="Executive performance"><ExecutiveChart data={data.charts.executive_performance || []} /></ChartCard>
+        <ChartCard title="Exhibition revenue"><BarChart data={data.charts.exhibition_revenue || []} currencyValues /></ChartCard>
+        <ChartCard title="Payment status"><DonutChart data={data.charts.payment_status || []} /></ChartCard>
       </div>
     </>}
   </section>;
@@ -102,8 +101,8 @@ function SummaryGroup({ group, values }) {
   return <section className="summary-group"><h3>{group.title}</h3><div className="summary-cards">{group.items.map(([key, label, Icon, isCurrency]) => <article className="summary-card" key={key}><span className="summary-icon"><Icon size={17} /></span><div><p>{label}</p><strong>{isCurrency ? currency.format(values[key] || 0) : number.format(values[key] || 0)}</strong></div></article>)}</div></section>;
 }
 
-function ChartCard({ title, subtitle, children }) {
-  return <article className="chart-card"><div className="chart-heading"><div><h3>{title}</h3><p>{subtitle}</p></div><span>LIVE</span></div>{children}</article>;
+function ChartCard({ title, children }) {
+  return <article className="chart-card"><div className="chart-heading"><div><h3>{title}</h3></div><span>LIVE</span></div>{children}</article>;
 }
 
 function EmptyChart() { return <div className="empty-chart">No data for this selection</div>; }

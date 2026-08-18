@@ -1,0 +1,241 @@
+:root {
+  --crm-primary: #2563eb;
+  --crm-primary-hover: #1d4ed8;
+  --crm-text: #172033;
+  --crm-muted: #64748b;
+  --crm-border: #dbe3ee;
+  --crm-surface: #ffffff;
+  --crm-background: #f4f7fb;
+  --crm-danger: #dc2626;
+  --crm-success: #15803d;
+  color-scheme: light;
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { min-width: 320px; background: var(--crm-background); color: var(--crm-text); }
+button, input, select, textarea { font: inherit; }
+button, [role="button"], a, label:has(input[type="file"]) { -webkit-tap-highlight-color: transparent; }
+button:not(:disabled), [role="button"], label:has(input[type="file"]) { cursor: pointer; }
+button:disabled, input:disabled, select:disabled, textarea:disabled { cursor: not-allowed; opacity: .65; }
+
+:where(button, a, input, select, textarea, [role="button"]):focus-visible {
+  outline: 3px solid rgba(37, 99, 235, .38) !important;
+  outline-offset: 2px !important;
+}
+
+.sr-only {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  overflow: hidden !important;
+  clip: rect(0, 0, 0, 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+}
+
+.crm-skip-link {
+  position: fixed;
+  z-index: 10000;
+  top: 10px;
+  left: 10px;
+  transform: translateY(-150%);
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: #111c35;
+  color: white;
+  font-weight: 700;
+  text-decoration: none;
+}
+.crm-skip-link:focus { transform: translateY(0); }
+
+.crm-header-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 9px;
+  min-width: 0;
+}
+.crm-page-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: min(260px, 24vw);
+  min-width: 170px;
+  height: 42px;
+  padding: 0 12px;
+  border: 1px solid var(--crm-border);
+  border-radius: 10px;
+  background: var(--crm-surface);
+  color: #94a3b8;
+}
+.crm-page-search:focus-within { border-color: #93b4f8; box-shadow: 0 0 0 3px rgba(37, 99, 235, .1); }
+.crm-page-search input { min-width: 0; width: 100%; border: 0; outline: 0; background: transparent; color: var(--crm-text); font-size: 13px; }
+.crm-page-search input::placeholder { color: #94a3b8; }
+.crm-header-icon, .crm-header-avatar {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  border: 1px solid var(--crm-border);
+  border-radius: 50%;
+  background: white;
+  color: #43516c;
+}
+.crm-header-icon:hover, .crm-profile-control:hover { background: #f8fafc; border-color: #b8c7dc; }
+.crm-profile-control {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 3px 10px 3px 3px;
+  border: 1px solid transparent;
+  border-radius: 24px;
+  background: transparent;
+  color: var(--crm-text);
+}
+.crm-header-avatar { overflow: hidden; border: 0; background: #dbeafe; color: #1d4ed8; }
+.crm-header-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.crm-header-user { display: grid; min-width: 0; text-align: left; line-height: 1.2; }
+.crm-header-user strong { max-width: 130px; overflow: hidden; color: var(--crm-text); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.crm-header-user small { margin-top: 2px; color: var(--crm-muted); font-size: 10px; }
+
+.notification-bell > span {
+  right: -6px;
+  top: -6px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  min-width: 22px;
+  padding: 0;
+  border-radius: 50%;
+  line-height: 1;
+}
+
+.crm-sidebar-identity {
+  display: grid;
+  gap: 2px;
+  margin-top: 18px;
+  padding: 11px 13px;
+  border: 1px solid #354d72;
+  border-radius: 9px;
+  color: #dce5f9;
+  font-size: 12px;
+}
+
+.crm-app-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 18px clamp(18px, 4vw, 54px);
+  border-top: 1px solid var(--crm-border);
+  background: linear-gradient(to right, #10213f 0 250px, #fff 250px 100%);
+  color: var(--crm-muted);
+  font-size: 12px;
+}
+.crm-app-footer > :first-child { margin-left: 250px; }
+
+.crm-dashboard-shell { min-height: 100%; align-items: stretch !important; }
+.crm-role-sidebar {
+  width: 250px !important;
+  height: auto !important;
+  min-height: 100vh !important;
+  align-self: stretch !important;
+}
+.crm-sidebar-column { width: 250px; align-self: stretch; background: #111c35; }
+.crm-sidebar-column > aside { width: 100% !important; height: 100% !important; min-height: 100vh !important; }
+
+/* SRS module numbers and implementation notes are not end-user navigation. */
+.part4-heading .part4-eyebrow,
+.part4-heading h2 + p { display: none; }
+
+/* Keep the Design workspace brand consistent without changing its workflow. */
+.design-shell > aside > h2 { font-size: 0 !important; }
+.design-shell > aside > h2::after { content: 'Globesctive CRM'; font-size: 19px; }
+.design-shell { align-items: stretch; }
+.design-shell > aside { width: 250px !important; height: auto !important; min-height: 100vh !important; align-self: stretch; }
+.crm-app-footer nav { display: flex; flex-wrap: wrap; gap: 16px; }
+.crm-app-footer a { color: #475569; text-decoration: none; }
+.crm-app-footer a:hover { color: var(--crm-primary); text-decoration: underline; }
+
+/* Shared control and data presentation rules across legacy module styles. */
+:where(.crm-application) table { width: 100%; border-collapse: collapse; }
+:where(.crm-application) th { color: #53627a; font-size: 11px; letter-spacing: .05em; text-align: left; text-transform: uppercase; }
+:where(.crm-application) th, :where(.crm-application) td { vertical-align: middle; }
+:where(.crm-application) table button { min-width: 36px; min-height: 36px; }
+:where(.crm-application) input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+:where(.crm-application) select,
+:where(.crm-application) textarea {
+  max-width: 100%;
+  border-color: #cbd5e1;
+}
+:where(.crm-application) input:invalid:not(:placeholder-shown),
+:where(.crm-application) textarea:invalid:not(:placeholder-shown) { border-color: #ef4444; }
+:where(.crm-application) [class*="table-wrap"],
+:where(.crm-application) [class$="-table"],
+:where(.crm-application) .quote-table { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+:where(.crm-application) [role="dialog"] { overscroll-behavior: contain; }
+
+@media (max-width: 900px) {
+  .crm-dashboard-shell { display: block !important; }
+  .crm-role-sidebar {
+    position: static !important;
+    width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    padding: 14px !important;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    white-space: nowrap;
+  }
+  .crm-role-sidebar > div:first-child,
+  .crm-role-sidebar > h2 { margin: 0 0 10px !important; padding: 0 4px 10px !important; }
+  .crm-role-sidebar > button { display: inline-flex !important; width: auto !important; margin: 0 5px 0 0 !important; }
+  .crm-role-main { width: 100% !important; max-width: none !important; padding: 24px 18px 46px !important; }
+  .crm-role-header { align-items: flex-start !important; flex-direction: column !important; }
+  .crm-role-header > .crm-header-actions { width: 100%; }
+  .crm-header-actions { flex-wrap: wrap; }
+  .crm-page-search { order: 2; width: 100%; min-width: 100%; }
+  .crm-header-user { display: none; }
+  .crm-logout-control { display: none; }
+  .crm-app-footer { align-items: flex-start; flex-direction: column; }
+  .crm-app-footer { background: #fff; }
+  .crm-app-footer > :first-child { margin-left: 0; }
+}
+
+@media (max-width: 700px) {
+  .crm-header-actions { gap: 7px; }
+  .crm-header-icon, .crm-header-avatar { width: 40px; height: 40px; }
+  .crm-page-search { height: 40px; }
+  :where(.crm-application) h1 { overflow-wrap: anywhere; }
+  :where(.crm-application) [class*="modal"] { padding: 10px; }
+  :where(.crm-application) [role="dialog"] { max-width: calc(100vw - 20px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}
+
+@media print {
+  .crm-skip-link, .crm-header-actions, .crm-app-footer, aside, button { display: none !important; }
+  body, main { background: #fff !important; color: #000 !important; }
+  main { max-width: none !important; margin: 0 !important; padding: 0 !important; }
+  table { break-inside: auto; }
+  tr { break-inside: avoid; }
+}
+/* Keep workspace headings concise; operational metadata and validation remain visible. */
+.notification-modal header h2 + p,
+.comm-modal header h3 + p,
+.ex-form header h3 + p,
+.booth-form header h3 + p,
+.design-toolbar h2 + p,
+.part4-heading h2 + p {
+  display: none;
+}

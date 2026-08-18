@@ -5,29 +5,28 @@ import DocumentManagement from './DocumentManagement';
 import InvoiceManagement from './InvoiceManagement';
 import KpiDashboard from './KpiDashboard';
 import ManagerProfile from './ManagerProfile';
-import NotificationCenter from './NotificationCenter';
+import WorkspaceHeaderActions from './WorkspaceHeaderActions';
 import ReportsAnalytics from './ReportsAnalytics';
 import TaskCalendar from './TaskCalendar';
 
 const copy = {
-  kpis: ['BUSINESS INTELLIGENCE', 'Financial KPIs', 'Monitor role-authorized real-time financial performance.'],
-  invoices: ['FINANCE MANAGEMENT', 'Invoice workspace', 'Track invoice workflow, payments, balances and receipts.'],
-  tasks: ['TASK MANAGEMENT', 'Tasks & calendar', 'Organize reminders and daily finance work.'],
-  documents: ['DOCUMENT MANAGEMENT', 'Financial document library', 'Manage invoices, contracts and payment receipts securely.'],
-  communications: ['COMMUNICATION MANAGEMENT', 'Finance communications', 'Send invoices and payment reminders with delivery tracking.'],
-  reports: ['FINANCE ANALYTICS', 'Reports & analytics', 'Analyze invoices, collections, GST, tax and forecasts.'],
-  profile: ['MY ACCOUNT', 'My profile', 'View and update your account information.'],
+  kpis: ['BUSINESS INTELLIGENCE', 'Financial KPIs'],
+  invoices: ['FINANCE MANAGEMENT', 'Invoice workspace'],
+  tasks: ['TASK MANAGEMENT', 'Tasks & calendar'],
+  documents: ['DOCUMENT MANAGEMENT', 'Financial document library'],
+  communications: ['COMMUNICATION MANAGEMENT', 'Finance communications'],
+  reports: ['FINANCE ANALYTICS', 'Reports & analytics'],
+  profile: ['MY ACCOUNT', 'My profile'],
 };
 
 export default function FinanceDashboard({ user, onLogout, onUserUpdated }) {
   const [view, setView] = useState('invoices');
-  const photoUrl = user.profile_photo ? `http://localhost:8000${user.profile_photo}` : null;
   const content = view === 'kpis' ? <KpiDashboard /> : view === 'invoices' ? <InvoiceManagement user={user} /> : view === 'tasks' ? <TaskCalendar user={user} /> : view === 'documents' ? <DocumentManagement /> : view === 'communications' ? <CommunicationManagement /> : view === 'reports' ? <ReportsAnalytics user={user} /> : <ManagerProfile user={user} onUserUpdated={onUserUpdated} />;
   const nav = (id, icon, label) => <button onClick={() => setView(id)} style={{ ...styles.nav, ...(view === id ? styles.active : {}) }}>{icon}{label}</button>;
 
-  return <div style={styles.page}>
-    <aside style={styles.sidebar}>
-      <div style={styles.brand}><BarChart3 size={24} /> Finance Hub</div>
+  return <div className="crm-dashboard-shell" style={styles.page}>
+    <aside className="crm-role-sidebar" style={styles.sidebar}>
+      <div style={styles.brand}><BarChart3 size={24} /> Globesctive CRM</div>
       {nav('kpis', <Activity size={18} />, 'KPI dashboard')}
       {nav('invoices', <ReceiptText size={18} />, 'Invoices')}
       {nav('tasks', <ClipboardCheck size={18} />, 'Tasks & calendar')}
@@ -38,8 +37,8 @@ export default function FinanceDashboard({ user, onLogout, onUserUpdated }) {
       <div style={styles.identity}><strong>{user.name}</strong><span>Finance Team</span></div>
       <button onClick={onLogout} style={styles.logout}><LogOut size={18} /> Sign out</button>
     </aside>
-    <main style={styles.main}>
-      <header style={styles.header}><div><p style={styles.eyebrow}>{copy[view][0]}</p><h1 style={styles.title}>{copy[view][1]}</h1><p style={styles.subtitle}>{copy[view][2]}</p></div><div style={{ display: 'flex', alignItems: 'center', gap: 10 }}><NotificationCenter /><button onClick={() => setView('profile')} style={styles.avatar} aria-label="Open profile">{photoUrl ? <img src={photoUrl} alt="" style={styles.avatarImage} /> : user.name?.charAt(0) || 'F'}</button></div></header>
+    <main className="crm-role-main" style={styles.main}>
+      <header className="crm-role-header" style={styles.header}><div><p style={styles.eyebrow}>{copy[view][0]}</p><h1 style={styles.title}>{copy[view][1]}</h1></div><WorkspaceHeaderActions user={user} onProfile={() => setView('profile')} onSettings={() => setView('profile')} onLogout={onLogout} /></header>
       {content}
     </main>
   </div>;

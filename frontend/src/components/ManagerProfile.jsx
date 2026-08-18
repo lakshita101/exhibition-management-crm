@@ -53,7 +53,7 @@ export default function ManagerProfile({ user, onUserUpdated }) {
   };
 
   return <section className="manager-profile">
-    <div className="profile-title"><p>MY ACCOUNT</p><h2>Profile settings</h2><span>View and update your personal information.</span></div>
+    <div className="profile-title"><p>MY ACCOUNT</p><h2>Profile settings</h2></div>
     <div className="profile-layout">
       <aside className="profile-photo-card">
         <div className="large-profile-photo">{photoUrl ? <img src={photoUrl} alt={`${user.name}'s profile`} /> : <UserRound size={42} />}</div>

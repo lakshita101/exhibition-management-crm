@@ -70,7 +70,7 @@ class SecurityMiddleware:
                 db = SessionLocal()
                 try:
                     user = db.query(User).filter(User.id == int(payload["sub"])).first() if payload and payload.get("sub") else None
-                    module = next((part for part in path.split("/") if part in {"leads", "clients", "exhibitions", "booths", "quotations", "invoices", "payments", "tasks", "documents", "notifications", "communications", "reports"}), "API")
+                    module = next((part for part in path.split("/") if part in {"leads", "clients", "exhibitions", "booths", "quotations", "invoices", "payments", "tasks", "documents", "notifications", "communications", "reports", "designs"}), "API")
                     record_audit(db, module=module.title(), action=f"{method} {path}", user=user, request=request, new_value={"path": path}, status="Success" if result_status < 400 else "Failed")
                     db.commit()
                 finally: db.close()

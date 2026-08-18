@@ -15,7 +15,7 @@ from app.dependencies import require_role
 from app.models import BusinessDocument, Client, DocumentAuditLog, DocumentVersion, User
 
 router = APIRouter(prefix="/api/documents", tags=["Document Management"])
-ROLES = ["Sales Executive", "Sales Manager", "Finance Team", "Administrator"]
+ROLES = ["Sales Executive", "Sales Manager", "Finance Team", "Design Team", "Administrator"]
 TYPES = ["Quotation", "Contract", "Invoice", "Agreement", "Brochure", "Booth Design", "Company Certificate", "Payment Receipt"]
 MODULES = ["General", "Lead", "Client", "Exhibition", "Booth", "Quotation", "Invoice", "Payment"]
 EXTENSIONS = {".pdf", ".docx", ".xlsx", ".jpg", ".jpeg", ".png", ".zip"}
@@ -39,6 +39,7 @@ def scoped_query(db: Session, user: User):
     if user.role.name == "Administrator": return query
     if user.role.name == "Finance Team": return query.filter(BusinessDocument.document_type.in_(FINANCE_TYPES))
     if user.role.name == "Sales Manager": return query.filter(BusinessDocument.document_type.notin_(FINANCE_TYPES - {"Contract"}))
+    if user.role.name == "Design Team": return query.filter(BusinessDocument.document_type == "Booth Design")
     return query.outerjoin(Client, BusinessDocument.client_id == Client.id).filter(
         or_(BusinessDocument.uploaded_by == user.id, Client.assigned_to == user.id)
     )
@@ -54,13 +55,14 @@ def can_modify(row, user):
     if user.role.name == "Administrator": return
     if user.role.name == "Sales Manager" and row.document_type not in FINANCE_TYPES: return
     if user.role.name == "Finance Team" and row.document_type in FINANCE_TYPES: return
+    if user.role.name == "Design Team" and row.document_type == "Booth Design" and row.uploaded_by == user.id: return
     if user.role.name == "Sales Executive" and row.uploaded_by == user.id: return
     raise HTTPException(status_code=403, detail="You cannot modify this document")
 
 
 def may_modify(row, user):
     return user.role.name == "Administrator" or (user.role.name == "Sales Manager" and row.document_type not in FINANCE_TYPES) or \
-        (user.role.name == "Finance Team" and row.document_type in FINANCE_TYPES) or (user.role.name == "Sales Executive" and row.uploaded_by == user.id)
+        (user.role.name == "Finance Team" and row.document_type in FINANCE_TYPES) or (user.role.name == "Design Team" and row.document_type == "Booth Design" and row.uploaded_by == user.id) or (user.role.name == "Sales Executive" and row.uploaded_by == user.id)
 
 
 def audit(db, row, user, action, details=None):
@@ -111,7 +113,7 @@ def serialize(db, row, user, detail=False):
 def options(user: User = Depends(require_role(ROLES)), db: Session = Depends(get_db)):
     clients = db.query(Client).filter_by(is_archived=False)
     if user.role.name == "Sales Executive": clients = clients.filter(Client.assigned_to == user.id)
-    allowed_types = [x for x in TYPES if user.role.name != "Finance Team" or x in FINANCE_TYPES]
+    allowed_types = ["Booth Design"] if user.role.name == "Design Team" else [x for x in TYPES if user.role.name != "Finance Team" or x in FINANCE_TYPES]
     return {"types": allowed_types, "modules": MODULES, "max_upload_mb": max_bytes() // 1024 // 1024,
             "clients": [{"id": x.id, "name": x.company_name, "code": x.client_code} for x in clients.order_by(Client.company_name).all()]}
 

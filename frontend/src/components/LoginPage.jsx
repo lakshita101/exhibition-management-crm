@@ -5,7 +5,7 @@ import axios from 'axios';
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PASSWORD_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*(),.?":{}|<>]).{8,}$/;
 
-export default function LoginPage({ onLogin }) {
+export default function LoginPage({ onLogin, sessionMessage = '' }) {
   const [formData, setFormData] = useState({
     email: '',
     password: '',
@@ -14,7 +14,7 @@ export default function LoginPage({ onLogin }) {
   const [showPassword, setShowPassword] = useState(false);
   const [showNewPassword, setShowNewPassword] = useState(false);      // ← NEW
   const [showConfirmPassword, setShowConfirmPassword] = useState(false); // ← NEW
-  const [error, setError] = useState('');
+  const [error, setError] = useState(sessionMessage);
   const [emailError, setEmailError] = useState('');
   const [loading, setLoading] = useState(false);
   const [blockedUntil, setBlockedUntil] = useState(null);
@@ -90,15 +90,17 @@ export default function LoginPage({ onLogin }) {
         remember_me: formData.rememberMe,
       });
 
-      const { access_token, user } = response.data;
+      const { access_token, refresh_token, user } = response.data;
       const role = user.role;
 
       if (formData.rememberMe) {
         localStorage.setItem('token', access_token);
+        localStorage.setItem('refresh_token', refresh_token);
         localStorage.setItem('user_role', role);
         localStorage.setItem('user', JSON.stringify(user));
       } else {
         sessionStorage.setItem('token', access_token);
+        sessionStorage.setItem('refresh_token', refresh_token);
         sessionStorage.setItem('user_role', role);
         sessionStorage.setItem('user', JSON.stringify(user));
       }

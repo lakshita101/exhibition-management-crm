@@ -1,5 +1,5 @@
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import LoginPage from './components/LoginPage';
 import AdminDashboard from './components/AdminDashboard';
 import UserDashboard from './components/UserDashboard';
@@ -7,18 +7,32 @@ import SalesManagerDashboard from './components/SalesManagerDashboard';
 import SalesExecutiveDashboard from './components/SalesExecutiveDashboard';
 import FinanceDashboard from './components/FinanceDashboard';
 import ManagingDirectorDashboard from './components/ManagingDirectorDashboard';
+import DesignTeamDashboard from './components/DesignTeamDashboard';
 import './components/StatusColors.css';
 import './components/ContextualErrors.css';
+import './components/Module22UI.css';
+import { clearAuthStorage, revokeCurrentSession } from './authClient';
 
 export default function App() {
   const [user, setUser] = useState(() => {
     const saved = localStorage.getItem('user') || sessionStorage.getItem('user');
     return saved ? JSON.parse(saved) : null;
   });
+  const [sessionMessage, setSessionMessage] = useState('');
 
-  const handleLogout = () => {
-    localStorage.clear();
-    sessionStorage.clear();
+  useEffect(() => {
+    const expired = (event) => {
+      setSessionMessage(event.detail || 'Your session expired. Please sign in again.');
+      setUser(null);
+    };
+    window.addEventListener('crm:session-expired', expired);
+    return () => window.removeEventListener('crm:session-expired', expired);
+  }, []);
+
+  const handleLogout = async () => {
+    await revokeCurrentSession();
+    clearAuthStorage();
+    setSessionMessage('');
     setUser(null);
   };
 
@@ -29,25 +43,31 @@ export default function App() {
   };
 
   if (user) {
+    let dashboard;
     if (['Admin', 'Administrator'].includes(user.role)) {
-      return <AdminDashboard user={user} onLogout={handleLogout} onUserUpdated={handleUserUpdated} />;
+      dashboard = <AdminDashboard user={user} onLogout={handleLogout} onUserUpdated={handleUserUpdated} />;
     }
-    if (user.role === 'Sales Manager') {
-      return <SalesManagerDashboard user={user} onLogout={handleLogout} onUserUpdated={handleUserUpdated} />;
+    else if (user.role === 'Sales Manager') {
+      dashboard = <SalesManagerDashboard user={user} onLogout={handleLogout} onUserUpdated={handleUserUpdated} />;
     }
-    if (user.role === 'Managing Director') {
-      return <ManagingDirectorDashboard user={user} onLogout={handleLogout} onUserUpdated={handleUserUpdated} />;
+    else if (user.role === 'Managing Director') {
+      dashboard = <ManagingDirectorDashboard user={user} onLogout={handleLogout} onUserUpdated={handleUserUpdated} />;
     }
-    if (user.role === 'Sales Executive') {
-      return <SalesExecutiveDashboard user={user} onLogout={handleLogout} onUserUpdated={handleUserUpdated} />;
+    else if (user.role === 'Sales Executive') {
+      dashboard = <SalesExecutiveDashboard user={user} onLogout={handleLogout} onUserUpdated={handleUserUpdated} />;
     }
-    if (user.role === 'Finance Team') {
-      return <FinanceDashboard user={user} onLogout={handleLogout} onUserUpdated={handleUserUpdated} />;
+    else if (user.role === 'Finance Team') {
+      dashboard = <FinanceDashboard user={user} onLogout={handleLogout} onUserUpdated={handleUserUpdated} />;
     }
-    return <UserDashboard user={user} onLogout={handleLogout} onUserUpdated={handleUserUpdated} />;
+    else if (user.role === 'Design Team') {
+      dashboard = <DesignTeamDashboard user={user} onLogout={handleLogout} onUserUpdated={handleUserUpdated} />;
+    }
+    else dashboard = <UserDashboard user={user} onLogout={handleLogout} onUserUpdated={handleUserUpdated} />;
+
+    return <div className="crm-application"><a className="crm-skip-link" href="#crm-workspace">Skip to main content</a><div id="crm-workspace" tabIndex="-1">{dashboard}</div><footer className="crm-app-footer"><span>Globesctive Exhibition CRM · Version 1.0.0</span><nav aria-label="Legal"><a href="#privacy">Privacy Policy</a><a href="#terms">Terms of Use</a></nav><span>© 2026 Globesctive Exhibition</span></footer></div>;
   }
 
   return (
-    <LoginPage onLogin={setUser} />
+    <LoginPage sessionMessage={sessionMessage} onLogin={(loggedInUser) => { setSessionMessage(''); setUser(loggedInUser); }} />
   );
 }

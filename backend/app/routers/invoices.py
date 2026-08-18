@@ -118,6 +118,8 @@ def sync_booth_from_payment(db, invoice, user):
         create_notification(db, booking.sales_executive_id, "Booking Confirmed", f"Booking confirmed: {booking.booking_code}",
                             f"Booth {booth.booth_number} for {booking.client.company_name} was confirmed after full payment.",
                             "Booth", booth.id, "/booths", f"booking-confirmed:{booking.id}")
+        from app.design_service import ensure_design_request
+        ensure_design_request(db, booking, user.id)
     else:
         booking.status = "Payment Pending"
         booth.booking_status = "Payment Pending"

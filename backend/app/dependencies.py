@@ -1,8 +1,10 @@
+from datetime import datetime
+
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 from app.database import get_db
-from app.models import User
+from app.models import User, UserSession
 from app.utils import decode_token
 from app.rbac import has_permission
 
@@ -29,6 +31,15 @@ def get_current_user(
         raise HTTPException(status_code=404, detail="User not found")
     if not user.is_active:
         raise HTTPException(status_code=403, detail="This account is inactive")
+    session_code = payload.get("sid")
+    if session_code:
+        session = db.query(UserSession).filter(UserSession.session_code == session_code, UserSession.user_id == user.id).first()
+        if not session or session.revoked_at or session.expires_at <= datetime.utcnow():
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session revoked or expired",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
         
     return user
 
@@ -49,7 +60,7 @@ def require_role(allowed_roles: list[str]):
                 detail=f"Access denied: Requires one of {allowed_roles} roles"
             )
         path_parts = [part for part in request.url.path.split("/") if part]
-        core_modules = {"leads", "clients", "exhibitions", "booths", "quotations", "invoices", "tasks", "documents", "notifications", "communications", "reports"}
+        core_modules = {"leads", "clients", "exhibitions", "booths", "quotations", "invoices", "tasks", "documents", "notifications", "communications", "reports", "designs"}
         module = next((part for part in path_parts if part in core_modules), None)
         if module and current_role != "Administrator":
             action = {"GET": "read", "HEAD": "read", "POST": "create", "PUT": "update", "PATCH": "update", "DELETE": "delete"}.get(request.method, "read")
@@ -58,6 +69,8 @@ def require_role(allowed_roles: list[str]):
             elif "archive" in lowered or "restore" in lowered: action = "archive"
             elif "export" in lowered: action = "export"
             elif "print" in lowered: action = "print"
+            # Report execution is a read-only calculation; POST only carries filters.
+            elif module == "reports" and "run" in lowered: action = "read"
             required = f"{module}.{action}"
             if not has_permission(current_user.role, required):
                 raise HTTPException(status_code=403, detail=f"Permission denied: {required}")
