@@ -10,7 +10,7 @@ import ReportsAnalytics from './ReportsAnalytics';
 import TaskCalendar from './TaskCalendar';
 
 const copy = {
-  kpis: ['BUSINESS INTELLIGENCE', 'Financial KPIs'],
+  kpis: ['BUSINESS INTELLIGENCE', 'Business KPIs'],
   invoices: ['FINANCE MANAGEMENT', 'Invoice workspace'],
   tasks: ['TASK MANAGEMENT', 'Tasks & calendar'],
   documents: ['DOCUMENT MANAGEMENT', 'Financial document library'],
@@ -27,7 +27,7 @@ export default function FinanceDashboard({ user, onLogout, onUserUpdated }) {
   return <div className="crm-dashboard-shell" style={styles.page}>
     <aside className="crm-role-sidebar" style={styles.sidebar}>
       <div style={styles.brand}><BarChart3 size={24} /> Globesctive CRM</div>
-      {nav('kpis', <Activity size={18} />, 'KPI dashboard')}
+      {nav('kpis', <Activity size={18} />, 'Business KPIs')}
       {nav('invoices', <ReceiptText size={18} />, 'Invoices')}
       {nav('tasks', <ClipboardCheck size={18} />, 'Tasks & calendar')}
       {nav('documents', <FolderLock size={18} />, 'Documents')}

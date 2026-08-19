@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import require_role
+from app.document_service import register_external_document
 from app.models import (Booth, BoothBooking, Client, Exhibition, ExhibitionAttachment,
                         ExhibitionExhibitor, ExhibitionRegistration, User)
 
@@ -188,7 +189,13 @@ async def upload_attachment(exhibition_id: int, category: str = Query(pattern="^
     content = await attachment.read()
     if not content or len(content) > 10 * 1024 * 1024: raise HTTPException(status_code=413, detail="File must be between 1 byte and 10 MB")
     FILES.mkdir(parents=True, exist_ok=True); suffix = Path(attachment.filename or "file").suffix.lower(); stored = f"{item.id}-{uuid.uuid4().hex}{suffix}"; (FILES / stored).write_bytes(content)
-    row = ExhibitionAttachment(exhibition_id=item.id, uploaded_by=manager.id, category=category, original_name=Path(attachment.filename or "file").name, stored_name=stored, content_type=attachment.content_type, size_bytes=len(content)); db.add(row); db.commit(); db.refresh(row)
+    row = ExhibitionAttachment(exhibition_id=item.id, uploaded_by=manager.id, category=category, original_name=Path(attachment.filename or "file").name, stored_name=stored, content_type=attachment.content_type, size_bytes=len(content)); db.add(row); db.flush()
+    register_external_document(db, source_kind="exhibition_attachment", source_id=row.id,
+        source_path=FILES / stored, original_name=row.original_name,
+        content_type=row.content_type, size_bytes=row.size_bytes, uploaded_by=manager.id,
+        related_module="Exhibition", related_record_id=item.id,
+        document_type="Brochure" if category == "Brochure" else "Booth Design")
+    db.commit(); db.refresh(row)
     return {"id": row.id, "name": row.original_name, "category": row.category}
 
 

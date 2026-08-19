@@ -24,7 +24,7 @@ from app.routers.invoices import simple_pdf
 from app.routers.leads import build_xlsx
 
 router = APIRouter(prefix="/api/reports", tags=["Reports & Analytics"])
-ROLES = ["Administrator", "Sales Manager", "Sales Executive", "Finance Team", "Design Team"]
+ROLES = ["Administrator", "Managing Director", "Sales Manager", "Sales Executive", "Finance Team", "Design Team"]
 MANAGERS = ["Administrator", "Sales Manager"]
 
 CATALOG = {
@@ -71,6 +71,7 @@ class SchedulePayload(ReportRequest):
 def allowed_catalog(user):
     items = []
     for key, (category, title) in CATALOG.items():
+        if user.role.name == "Managing Director" and category != "Finance": continue
         if user.role.name == "Finance Team" and category not in {"Finance", "Tasks"}: continue
         if user.role.name == "Design Team" and category not in {"Exhibitions", "Tasks"}: continue
         if user.role.name == "Sales Executive" and category == "Finance": continue

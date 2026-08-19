@@ -3,7 +3,7 @@ import { useState } from 'react';
 import axios from 'axios';
 import './SalesManagerDashboard.css';
 
-const departments = ['', 'Sales', 'Admin', 'Finance', 'Design'];
+const departments = ['', 'Management', 'Sales', 'Finance', 'Design'];
 const API_ROOT = 'http://localhost:8000';
 
 export default function ManagerProfile({ user, onUserUpdated }) {

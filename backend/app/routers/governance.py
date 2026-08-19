@@ -22,7 +22,7 @@ from app.audit import record_audit
 from app.database import DATABASE_URL, SessionLocal, engine, get_db
 from app.dependencies import get_current_user, require_permission
 from app.models import (
-    BackupRecord, Booth, Client, Exhibition, Invoice, InvoicePayment, Lead, LookupValue,
+    BackupRecord, Booth, BoothBooking, Client, ClientQuotation, DesignRequest, DesignTask, Exhibition, Invoice, InvoicePayment, Lead, LookupValue,
     Permission, Role, RolePermission, SalesTarget, SalesTask, SystemAuditEvent,
     SystemSetting, SystemTemplate, User,
 )
@@ -352,13 +352,42 @@ def kpis(
     prior_end = start - datetime.timedelta(days=1)
     prior_start = prior_end - (end - start)
     role = current_user.role.name
-    executive_scope = current_user.id if role == "Sales Executive" else sales_executive_id
+    if role == "Finance Team":
+        exhibition_id = sales_executive_id = client_id = None
+        country = department = None
+    elif role == "Design Team":
+        sales_executive_id = client_id = None
+        country = department = None
+    elif role == "Sales Executive":
+        sales_executive_id = current_user.id
+        department = None
+    sales_team_ids = [row.id for row in db.query(User).join(Role).filter(Role.name == "Sales Executive", User.is_active.is_(True)).all()]
+    if role == "Sales Executive":
+        executive_scope_ids = [current_user.id]
+    elif role == "Sales Manager":
+        executive_scope_ids = [sales_executive_id] if sales_executive_id and sales_executive_id in sales_team_ids else sales_team_ids
+    elif sales_executive_id:
+        executive_scope_ids = [sales_executive_id]
+    else:
+        executive_scope_ids = None
     department_user_ids = [x.id for x in db.query(User).filter(User.department == department).all()] if department else None
+
+    def apply_invoice_scope(q):
+        q = q.outerjoin(ClientQuotation, Invoice.quotation_id == ClientQuotation.id).outerjoin(BoothBooking, Invoice.booth_booking_id == BoothBooking.id)
+        scope_ids = executive_scope_ids if executive_scope_ids is not None else department_user_ids
+        if scope_ids is not None:
+            if not scope_ids:
+                return q.filter(False)
+            q = q.filter(or_(
+                Client.assigned_to.in_(scope_ids),
+                ClientQuotation.sales_executive_id.in_(scope_ids),
+                BoothBooking.sales_executive_id.in_(scope_ids),
+            ))
+        return q
 
     def invoice_query(s, e):
         q = db.query(Invoice).join(Client, Invoice.client_id == Client.id).filter(Invoice.issued_at >= s, Invoice.issued_at < e, Invoice.status != "Cancelled")
-        if executive_scope: q = q.filter(Client.assigned_to == executive_scope)
-        elif department_user_ids is not None: q = q.filter(Client.assigned_to.in_(department_user_ids))
+        q = apply_invoice_scope(q)
         if client_id: q = q.filter(Invoice.client_id == client_id)
         if country: q = q.filter(Client.country == country)
         if exhibition_id:
@@ -372,37 +401,50 @@ def kpis(
     prior_revenue = sum(float(x.paid_amount or 0) for x in prior)
     total_sales = sum(1 for x in invoices if x.status in {"Paid", "Partially Paid", "Sent", "Generated"})
 
-    leads = db.query(Lead).filter(Lead.created_at >= start_dt, Lead.created_at < end_dt, Lead.is_archived.is_(False))
-    if executive_scope: leads = leads.filter(Lead.assigned_to == executive_scope)
-    elif department_user_ids is not None: leads = leads.filter(Lead.assigned_to.in_(department_user_ids))
+    # Lead and customer stock KPIs deliberately represent the current CRM
+    # inventory. Date filters continue to apply to period sales, payments and
+    # tasks, but must not make "Total leads/clients" disagree with their lists.
+    leads = db.query(Lead).filter(Lead.is_archived.is_(False))
+    record_scope_ids = executive_scope_ids if executive_scope_ids is not None else department_user_ids
+    if record_scope_ids is not None:
+        leads = leads.filter(Lead.assigned_to.in_(record_scope_ids)) if record_scope_ids else leads.filter(False)
     if country: leads = leads.filter(Lead.country == country)
     lead_rows = leads.all(); converted = sum(x.status == "Converted" for x in lead_rows); lost = sum(x.status == "Lost" for x in lead_rows)
 
     clients = db.query(Client).filter(Client.is_archived.is_(False))
-    if executive_scope: clients = clients.filter(Client.assigned_to == executive_scope)
-    elif department_user_ids is not None: clients = clients.filter(Client.assigned_to.in_(department_user_ids))
+    if record_scope_ids is not None:
+        clients = clients.filter(Client.assigned_to.in_(record_scope_ids)) if record_scope_ids else clients.filter(False)
     if country: clients = clients.filter(Client.country == country)
     client_rows = clients.all()
 
-    exhibitions = db.query(Exhibition).filter(Exhibition.is_archived.is_(False)).all()
     booths = db.query(Booth).filter(Booth.is_archived.is_(False))
+    if record_scope_ids is not None:
+        booths = booths.filter(Booth.sales_executive_id.in_(record_scope_ids)) if record_scope_ids else booths.filter(False)
     if exhibition_id: booths = booths.filter(Booth.exhibition_id == exhibition_id)
     booth_rows = booths.all(); occupied_states = {"Reserved", "Booked", "Payment Pending", "Confirmed", "Occupied", "Completed"}
+    exhibitions_query = db.query(Exhibition).filter(Exhibition.is_archived.is_(False))
+    if record_scope_ids is not None:
+        exhibition_ids = {row.exhibition_id for row in booth_rows}
+        exhibitions_query = exhibitions_query.filter(Exhibition.id.in_(exhibition_ids)) if exhibition_ids else exhibitions_query.filter(False)
+    exhibitions = exhibitions_query.all()
 
-    payments = db.query(InvoicePayment).filter(InvoicePayment.received_at >= start_dt, InvoicePayment.received_at < end_dt, InvoicePayment.status == "Paid").all()
+    payment_query = db.query(InvoicePayment).join(Invoice, InvoicePayment.invoice_id == Invoice.id).join(Client, Invoice.client_id == Client.id)
+    payment_query = apply_invoice_scope(payment_query).filter(InvoicePayment.received_at >= start_dt, InvoicePayment.received_at < end_dt, InvoicePayment.status == "Paid")
+    payments = payment_query.all()
     outstanding = sum(max(float(x.amount or 0) - float(x.paid_amount or 0), 0) for x in invoices)
     overdue = sum(max(float(x.amount or 0) - float(x.paid_amount or 0), 0) for x in invoices if (x.due_date and x.due_date < datetime.date.today()))
     gst = sum(float(x.gst_amount or 0) for x in invoices)
 
     tasks = db.query(SalesTask).filter(SalesTask.due_at >= start_dt, SalesTask.due_at < end_dt)
-    if executive_scope: tasks = tasks.filter(SalesTask.assigned_to == executive_scope)
-    elif department_user_ids is not None: tasks = tasks.filter(SalesTask.assigned_to.in_(department_user_ids))
+    if record_scope_ids is not None:
+        tasks = tasks.filter(SalesTask.assigned_to.in_(record_scope_ids)) if record_scope_ids else tasks.filter(False)
     task_rows = tasks.all(); completed_tasks = [x for x in task_rows if x.status == "Completed"]
     target_q = db.query(SalesTarget).filter(SalesTarget.period_start <= end, SalesTarget.period_end >= start)
-    if executive_scope: target_q = target_q.filter(or_(SalesTarget.sales_executive_id == executive_scope, SalesTarget.sales_executive_id.is_(None)))
+    if executive_scope_ids is not None:
+        target_q = target_q.filter(or_(SalesTarget.sales_executive_id.in_(executive_scope_ids), SalesTarget.sales_executive_id.is_(None))) if executive_scope_ids else target_q.filter(False)
     target = sum(float(x.target_amount) for x in target_q.all())
 
-    return response({
+    all_groups = {
         "period": {"from": start, "to": end, "refreshed_at": datetime.datetime.utcnow(), "refresh_seconds": 300},
         "sales": {"total_revenue": revenue, "period_sales": total_sales, "average_deal_value": revenue / total_sales if total_sales else 0, "sales_conversion_rate": round(converted / len(lead_rows) * 100, 2) if lead_rows else 0, "target_achievement": round(revenue / target * 100, 2) if target else None, "sales_growth": round((revenue - prior_revenue) / prior_revenue * 100, 2) if prior_revenue else None},
         "leads": {"total": len(lead_rows), "qualified": sum(x.status in {"Proposal Sent", "Negotiation", "Won", "Converted"} for x in lead_rows), "lost": lost, "converted": converted, "average_response_time_hours": None, "average_conversion_time_days": None},
@@ -411,20 +453,81 @@ def kpis(
         "finance": {"outstanding_payments": outstanding, "payments_received": sum(float(x.amount or 0) for x in payments), "overdue_payments": overdue, "gst_collected": gst, "profit_margin": None},
         "operations": {"completed_tasks": len(completed_tasks), "pending_tasks": sum(x.status != "Completed" for x in task_rows), "employee_productivity": round(len(completed_tasks) / len(task_rows) * 100, 2) if task_rows else 0, "average_follow_up_time_hours": None, "average_resolution_time_hours": None},
         "data_notes": {"profit_margin": "Not calculated because the SRS data model has no expense/cost ledger", "satisfaction_score": "Not calculated because no customer survey source is defined", "response_metrics": "Available after workflow timestamps are recorded consistently"},
-    })
+    }
+
+    design_query = db.query(DesignRequest)
+    if role == "Design Team":
+        design_query = design_query.filter(or_(DesignRequest.assigned_designer_id == current_user.id, DesignRequest.assigned_designer_id.is_(None)))
+    if exhibition_id:
+        design_query = design_query.filter(DesignRequest.exhibition_id == exhibition_id)
+    design_rows = design_query.all()
+    today = datetime.date.today()
+    design_tasks = db.query(DesignTask)
+    if role == "Design Team":
+        design_tasks = design_tasks.filter(DesignTask.assigned_to == current_user.id)
+    design_task_rows = design_tasks.all()
+    all_groups["design"] = {
+        "total_requests": len(design_rows),
+        "new_requests": sum(x.status == "New Request" for x in design_rows),
+        "in_progress_requests": sum(x.status in {"Brief Received", "Assigned", "Concept Design", "Internal Review", "Production Drawing"} for x in design_rows),
+        "client_review_requests": sum(x.status == "Client Review" for x in design_rows),
+        "revision_requests": sum(x.status == "Revision" for x in design_rows),
+        "approved_requests": sum(bool(x.approved_at) for x in design_rows),
+        "overdue_requests": sum(bool(x.required_delivery_date and x.required_delivery_date < today and not x.approved_at) for x in design_rows),
+        "due_today_requests": sum(x.required_delivery_date == today and not x.approved_at for x in design_rows),
+        "completed_design_tasks": sum(x.status == "Completed" for x in design_task_rows),
+        "pending_design_tasks": sum(x.status != "Completed" for x in design_task_rows),
+    }
+
+    visible_by_role = {
+        "Finance Team": ("finance",),
+        "Design Team": ("design",),
+        "Sales Executive": ("sales", "leads", "customers", "exhibitions", "operations"),
+        "Sales Manager": ("sales", "leads", "customers", "exhibitions", "finance", "operations"),
+        "Managing Director": ("sales", "leads", "customers", "exhibitions", "finance", "operations", "design"),
+        "Administrator": ("sales", "leads", "customers", "exhibitions", "finance", "operations", "design"),
+    }
+    visible = visible_by_role.get(role, ())
+    scoped = {"period": all_groups["period"], "visible_groups": list(visible)}
+    scoped.update({key: all_groups[key] for key in visible})
+    relevant_notes = {}
+    if any(key in visible for key in ("sales", "leads")):
+        relevant_notes["response_metrics"] = all_groups["data_notes"]["response_metrics"]
+    if "customers" in visible:
+        relevant_notes["satisfaction_score"] = all_groups["data_notes"]["satisfaction_score"]
+    if "finance" in visible:
+        relevant_notes["profit_margin"] = all_groups["data_notes"]["profit_margin"]
+    if relevant_notes:
+        scoped["data_notes"] = relevant_notes
+    return response(scoped)
 
 
 @router.get("/dashboard/kpi-options", dependencies=[Depends(require_permission("dashboard.read"))])
 def kpi_options(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    role = current_user.role.name
     executives = db.query(User).join(Role).filter(Role.name == "Sales Executive", User.is_active.is_(True)).order_by(User.name).all()
     clients = db.query(Client).filter(Client.is_archived.is_(False)).order_by(Client.company_name).all()
+    if role == "Sales Executive":
+        clients = [x for x in clients if x.assigned_to == current_user.id]
+    elif role == "Sales Manager":
+        team_ids = {x.id for x in executives}
+        clients = [x for x in clients if x.assigned_to in team_ids]
     exhibitions = db.query(Exhibition).filter(Exhibition.is_archived.is_(False)).order_by(Exhibition.name).all()
+    available_filters = {
+        "Finance Team": [],
+        "Design Team": ["exhibition_id"],
+        "Sales Executive": ["exhibition_id", "client_id", "country"],
+        "Sales Manager": ["exhibition_id", "sales_executive_id", "department", "client_id", "country"],
+        "Managing Director": ["exhibition_id", "sales_executive_id", "department", "client_id", "country"],
+        "Administrator": ["exhibition_id", "sales_executive_id", "department", "client_id", "country"],
+    }.get(role, [])
     return response({
-        "exhibitions": [{"id": x.id, "name": x.name} for x in exhibitions],
-        "sales_executives": [{"id": x.id, "name": x.name} for x in executives] if current_user.role.name != "Sales Executive" else [],
-        "clients": [{"id": x.id, "name": x.company_name} for x in clients],
-        "departments": [x for (x,) in db.query(User.department).filter(User.department.isnot(None)).distinct().order_by(User.department).all()],
-        "countries": [x for (x,) in db.query(Client.country).filter(Client.country.isnot(None)).distinct().order_by(Client.country).all()],
+        "available_filters": available_filters,
+        "exhibitions": [{"id": x.id, "name": x.name} for x in exhibitions] if "exhibition_id" in available_filters else [],
+        "sales_executives": [{"id": x.id, "name": x.name} for x in executives] if "sales_executive_id" in available_filters else [],
+        "clients": [{"id": x.id, "name": x.company_name} for x in clients] if "client_id" in available_filters else [],
+        "departments": [x for (x,) in db.query(User.department).filter(User.department.isnot(None)).distinct().order_by(User.department).all()] if "department" in available_filters else [],
+        "countries": sorted({x.country for x in clients if x.country}) if "country" in available_filters else [],
     })
 
 

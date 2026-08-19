@@ -39,7 +39,7 @@ const navigation = [
   { label: 'Design requests', icon: ClipboardCheck },
   { label: 'Roles & permissions', icon: ShieldCheck },
   { label: 'Audit trail', icon: AuditIcon },
-  { label: 'Reports', icon: BarChart3 },
+  { label: 'Reports & analytics', icon: BarChart3 },
   { label: 'Settings', icon: Settings },
   { label: 'My profile', icon: UserRound },
 ];
@@ -50,7 +50,7 @@ export default function AdminDashboard({ user, onLogout, onUserUpdated }) {
 
   const sidebar = (
     <aside style={styles.sidebar}>
-      <div style={styles.brand}><ShieldCheck size={25} /> <span>Globesctive CRM</span></div>
+      <div style={styles.brand}><BarChart3 size={25} /> <span>Globesctive CRM</span></div>
       <div style={styles.nav}>
         {navigation.map(({ label, icon: Icon }) => (
           <button key={label} onClick={() => { setView(label); setSidebarOpen(false); }} style={{ ...styles.navItem, ...(view === label ? styles.navActive : {}) }}>
@@ -81,7 +81,7 @@ export default function AdminDashboard({ user, onLogout, onUserUpdated }) {
           <WorkspaceHeaderActions user={user} onProfile={() => setView('My profile')} onSettings={() => setView('Settings')} onLogout={onLogout} />
         </header>
 
-        {view === 'Business KPIs' || view === 'Overview' ? <KpiDashboard /> : view === 'Users' ? <UserManagement /> : view === 'Invoices' ? <InvoiceManagement user={user} /> : view === 'Tasks & calendar' ? <TaskCalendar user={user} /> : view === 'Documents' ? <DocumentManagement /> : view === 'Communications' ? <CommunicationManagement /> : view === 'Design requests' ? <DesignCoordination user={user} /> : view === 'Roles & permissions' ? <RolesPermissions /> : view === 'Audit trail' ? <AuditTrail /> : view === 'Reports' ? <ReportsAnalytics user={user} /> : view === 'Settings' ? <SystemSettings /> : <ManagerProfile user={user} onUserUpdated={onUserUpdated} />}
+        {view === 'Business KPIs' || view === 'Overview' ? <KpiDashboard /> : view === 'Users' ? <UserManagement /> : view === 'Invoices' ? <InvoiceManagement user={user} /> : view === 'Tasks & calendar' ? <TaskCalendar user={user} /> : view === 'Documents' ? <DocumentManagement /> : view === 'Communications' ? <CommunicationManagement /> : view === 'Design requests' ? <DesignCoordination user={user} /> : view === 'Roles & permissions' ? <RolesPermissions /> : view === 'Audit trail' ? <AuditTrail /> : view === 'Reports & analytics' ? <ReportsAnalytics user={user} /> : view === 'Settings' ? <SystemSettings /> : <ManagerProfile user={user} onUserUpdated={onUserUpdated} />}
       </main>
     </div>
   );

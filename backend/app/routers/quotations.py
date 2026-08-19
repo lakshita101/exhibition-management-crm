@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import require_role
-from app.models import (Booth, BoothBooking, Client, ClientQuotation, Exhibition, Invoice,
+from app.models import (Booth, BoothAuditLog, BoothBooking, Client, ClientQuotation, Exhibition, Invoice,
                         InvoiceLineItem, QuotationDeliveryLog, QuotationLineItem, QuotationRevision,
                         QuotationResponseToken, QuotationStatusHistory, User)
 from app.routers.notifications import create_notification, notify_managers
@@ -122,16 +122,16 @@ def convert_accepted_quote(db,quote,actor):
     if booking:
         if booking.client_id!=quote.client_id or booking.booth_id!=booth.id: raise HTTPException(status_code=409,detail="The linked booth reservation belongs to a different client")
         quote.booth_booking_id=booking.id;booking.quotation_id=quote.id
-        if booking.status in {"Reserved","Booked"}: booking.status="Payment Pending"
-        if booth.booking_status in {"Reserved","Booked"}: booth.booking_status="Payment Pending"
+        if booking.status == "Reserved": booking.status="Booked"
+        if booth.booking_status == "Reserved": booth.booking_status="Booked"
         if booth.availability_status=="Available": booth.availability_status="Reserved"
     else:
         if booth.booking_status!="Available" or booth.availability_status!="Available":
             owner="another client" if booth.assigned_client_id and booth.assigned_client_id!=quote.client_id else "an active booking"
             raise HTTPException(status_code=409,detail=f"The selected booth is reserved by {owner}")
-        changed=db.query(Booth).filter(Booth.id==booth.id,Booth.booking_status=="Available",Booth.availability_status=="Available").update({Booth.booking_status:"Payment Pending",Booth.availability_status:"Reserved",Booth.assigned_client_id:quote.client_id,Booth.sales_executive_id:quote.sales_executive_id},synchronize_session=False)
+        changed=db.query(Booth).filter(Booth.id==booth.id,Booth.booking_status=="Available",Booth.availability_status=="Available").update({Booth.booking_status:"Booked",Booth.availability_status:"Reserved",Booth.assigned_client_id:quote.client_id,Booth.sales_executive_id:quote.sales_executive_id},synchronize_session=False)
         if changed!=1: db.rollback();raise HTTPException(status_code=409,detail="The selected booth was reserved by another user")
-        booking=BoothBooking(booth_id=booth.id,client_id=quote.client_id,sales_executive_id=quote.sales_executive_id,status="Payment Pending",total_price=quote.subtotal,gst_amount=quote.gst_amount,discount=quote.discount,final_price=quote.amount);db.add(booking);db.flush();booking.booking_code=f"BOOTH-BOOK-{booking.id:06d}";quote.booth_booking_id=booking.id;booking.quotation_id=quote.id
+        booking=BoothBooking(booth_id=booth.id,client_id=quote.client_id,sales_executive_id=quote.sales_executive_id,status="Booked",total_price=quote.subtotal,gst_amount=quote.gst_amount,discount=quote.discount,final_price=quote.amount);db.add(booking);db.flush();booking.booking_code=f"BOOTH-BOOK-{booking.id:06d}";quote.booth_booking_id=booking.id;booking.quotation_id=quote.id
     invoice=db.query(Invoice).filter((Invoice.id==booking.invoice_id) | (Invoice.quotation_id==quote.id)).first()
     if not invoice:
         invoice=Invoice(invoice_number="PENDING",client_id=quote.client_id,quotation_id=quote.id,exhibition=db.query(Exhibition).filter_by(id=quote.exhibition_id).first().name if quote.exhibition_id else None,amount=quote.amount,subtotal=quote.subtotal,gst_amount=quote.gst_amount,discount=quote.discount,balance_due=quote.amount,paid_amount=0,currency=quote.currency,status="Generated",invoice_date=date.today(),due_date=date.today().fromordinal(date.today().toordinal()+7),issued_at=datetime.utcnow(),generated_at=datetime.utcnow(),booth_booking_id=booking.id);db.add(invoice);db.flush();invoice.invoice_number=f"INV-{datetime.utcnow().year}-{invoice.id:06d}";booking.invoice_id=invoice.id
@@ -145,6 +145,12 @@ def convert_accepted_quote(db,quote,actor):
         if not db.query(InvoiceLineItem).filter_by(invoice_id=invoice.id).first():
             for line in db.query(QuotationLineItem).filter_by(quotation_id=quote.id).all():
                 db.add(InvoiceLineItem(invoice_id=invoice.id,description=line.service+(f" — {line.description}" if line.description else ""),quantity=line.quantity,unit_price=line.unit_price,gst_rate=line.gst_rate,line_total=line.line_total))
+    db.add(BoothAuditLog(
+        booth_id=booth.id,
+        actor_id=actor.id,
+        action="quotation_accepted_booking_created",
+        details=json.dumps({"quotation": quote.quotation_number, "booking": booking.booking_code, "status": booking.status}),
+    ))
     quote.status="Converted";quote.converted_at=datetime.utcnow();history(db,quote,actor,"Converted","Booking and invoice generated")
 
 

@@ -15,7 +15,7 @@ from app.dependencies import require_role
 from app.models import BusinessDocument, Client, DocumentAuditLog, DocumentVersion, User
 
 router = APIRouter(prefix="/api/documents", tags=["Document Management"])
-ROLES = ["Sales Executive", "Sales Manager", "Finance Team", "Design Team", "Administrator"]
+ROLES = ["Sales Executive", "Sales Manager", "Finance Team", "Design Team", "Administrator", "Managing Director"]
 TYPES = ["Quotation", "Contract", "Invoice", "Agreement", "Brochure", "Booth Design", "Company Certificate", "Payment Receipt"]
 MODULES = ["General", "Lead", "Client", "Exhibition", "Booth", "Quotation", "Invoice", "Payment"]
 EXTENSIONS = {".pdf", ".docx", ".xlsx", ".jpg", ".jpeg", ".png", ".zip"}
@@ -36,7 +36,7 @@ def max_bytes():
 
 def scoped_query(db: Session, user: User):
     query = db.query(BusinessDocument)
-    if user.role.name == "Administrator": return query
+    if user.role.name in {"Administrator", "Managing Director"}: return query
     if user.role.name == "Finance Team": return query.filter(BusinessDocument.document_type.in_(FINANCE_TYPES))
     if user.role.name == "Sales Manager": return query.filter(BusinessDocument.document_type.notin_(FINANCE_TYPES - {"Contract"}))
     if user.role.name == "Design Team": return query.filter(BusinessDocument.document_type == "Booth Design")

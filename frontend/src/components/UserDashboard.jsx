@@ -1,4 +1,4 @@
-import { BarChart3, Camera, LogOut, Save, ShieldCheck, UserRound } from 'lucide-react';
+import { BarChart3, Camera, LogOut, Save, UserRound } from 'lucide-react';
 import { useState } from 'react';
 import axios from 'axios';
 import InvoiceManagement from './InvoiceManagement';
@@ -6,7 +6,7 @@ import NotificationCenter from './NotificationCenter';
 import ReportsAnalytics from './ReportsAnalytics';
 import KpiDashboard from './KpiDashboard';
 
-const departments = ['', 'Admin', 'Sales', 'Finance', 'Design'];
+const departments = ['', 'Management', 'Sales', 'Finance', 'Design'];
 
 export default function UserDashboard({ user, onLogout, onUserUpdated }) {
   const [showProfile, setShowProfile] = useState(false);
@@ -91,7 +91,7 @@ export default function UserDashboard({ user, onLogout, onUserUpdated }) {
   return (
     <main style={styles.page}>
       <header style={styles.header}>
-        <div style={styles.brand}><ShieldCheck size={24} /> Globesctive CRM</div>
+        <div style={styles.brand}><BarChart3 size={24} /> Globesctive CRM</div>
         <div style={styles.headerActions}>
           <NotificationCenter />
           <button onClick={() => { setShowKpis((value) => !value); setShowReports(false); setShowProfile(false); }} style={styles.profileButton}><BarChart3 size={18} /> KPIs</button>

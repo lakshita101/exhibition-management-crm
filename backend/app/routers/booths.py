@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import require_role
+from app.document_service import archive_external_document, register_external_document
 from app.routers.notifications import create_notification, notify_managers
 from app.models import (Booth, BoothAttachment, BoothAuditLog, BoothBooking, BoothCategory,
                         Client, ClientQuotation, Exhibition, Invoice, QuotationLineItem,
@@ -239,7 +240,7 @@ def list_booths(search: str | None = None, exhibition_id: int | None = None, hal
     if exhibition_id: query=query.filter(Booth.exhibition_id==exhibition_id)
     if hall: query=query.filter(Booth.hall_number==hall)
     if category_id: query=query.filter(Booth.category_id==category_id)
-    if availability: query=query.filter(Booth.availability_status==availability)
+    if availability: query=query.filter(Booth.booking_status==availability)
     return [serialize(row) for row in query.order_by(Booth.exhibition_id,Booth.hall_number,Booth.booth_number).all()]
 
 
@@ -394,7 +395,12 @@ async def upload_attachment(booth_id:int,category:str=Query(pattern="^(Booth Ima
     content=await attachment.read()
     if not content or len(content)>10*1024*1024: raise HTTPException(status_code=413,detail="File must be between 1 byte and 10 MB")
     FILES.mkdir(parents=True,exist_ok=True);suffix=Path(attachment.filename or "file").suffix.lower();stored=f"{booth.id}-{uuid.uuid4().hex}{suffix}";(FILES/stored).write_bytes(content)
-    row=BoothAttachment(booth_id=booth.id,exhibition_id=booth.exhibition_id,uploaded_by=user.id,category=category,original_name=Path(attachment.filename or "file").name,stored_name=stored,content_type=attachment.content_type,size_bytes=len(content));db.add(row);audit(db,booth,user,"attachment_uploaded",{"category":category,"name":row.original_name});db.commit();db.refresh(row);return {"id":row.id,"name":row.original_name,"category":row.category,"content_type":row.content_type}
+    row=BoothAttachment(booth_id=booth.id,exhibition_id=booth.exhibition_id,uploaded_by=user.id,category=category,original_name=Path(attachment.filename or "file").name,stored_name=stored,content_type=attachment.content_type,size_bytes=len(content));db.add(row);db.flush()
+    register_external_document(db,source_kind="booth_attachment",source_id=row.id,source_path=FILES/stored,
+        original_name=row.original_name,content_type=row.content_type,size_bytes=row.size_bytes,
+        uploaded_by=user.id,related_module="Booth",related_record_id=booth.id,
+        document_type="Booth Design",client_id=booth.assigned_client_id)
+    audit(db,booth,user,"attachment_uploaded",{"category":category,"name":row.original_name});db.commit();db.refresh(row);return {"id":row.id,"name":row.original_name,"category":row.category,"content_type":row.content_type}
 
 
 @router.get("/{booth_id}/attachments/{attachment_id}/download")
@@ -410,5 +416,6 @@ def delete_attachment(booth_id:int,attachment_id:int,user:User=Depends(require_r
     row=db.query(BoothAttachment).filter_by(id=attachment_id,booth_id=booth_id).first()
     if not row: raise HTTPException(status_code=404,detail="Attachment not found")
     name=row.original_name;category=row.category;path=FILES/row.stored_name
+    archive_external_document(db,"booth_attachment",row.id)
     db.delete(row);audit(db,booth,user,"attachment_removed",{"category":category,"name":name});db.commit()
     if path.exists(): path.unlink()

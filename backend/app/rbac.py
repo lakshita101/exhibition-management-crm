@@ -12,9 +12,11 @@ MODULES = (
 ROLE_PERMISSIONS = {
     "Administrator": {"*"},
     "Managing Director": {
-        "dashboard.read", "clients.read", "exhibitions.read", "booths.read",
-        "quotations.read", "invoices.read", "payments.read", "reports.read",
-        "reports.export", "reports.print", "designs.read", "audit.read",
+        "dashboard.read", "users.read", "roles.read", "leads.read", "clients.read",
+        "exhibitions.read", "booths.read", "quotations.read", "invoices.read",
+        "payments.read", "tasks.read", "documents.read", "notifications.read",
+        "communications.read", "reports.read", "reports.export", "reports.print",
+        "designs.read", "audit.read", "settings.read", "backups.read",
     },
     "Sales Manager": {
         "dashboard.read", "leads.*", "clients.*", "exhibitions.*", "booths.*",
@@ -31,7 +33,7 @@ ROLE_PERMISSIONS = {
         "designs.read", "designs.update",
     },
     "Finance Team": {
-        "dashboard.read", "clients.read", "quotations.read", "invoices.*",
+        "dashboard.read", "quotations.read", "invoices.*",
         "payments.*", "tasks.*", "documents.*", "notifications.read",
         "communications.*", "reports.read", "reports.export", "reports.print",
     },
@@ -46,6 +48,11 @@ ROLE_PERMISSIONS = {
 # approval/export permissions. Inverting this relationship would grant manager
 # privileges to executives.
 ROLE_PARENTS = {"Sales Manager": "Sales Executive"}
+FORCED_DENIALS = {
+    # Finance may read quotation references attached to invoices, but it does
+    # not receive general access to the Client module.
+    "Finance Team": {"clients.read"},
+}
 
 
 def permission_matches(granted: str, required: str) -> bool:
@@ -103,6 +110,12 @@ def seed_rbac(db: Session) -> None:
             code for code in permissions if any(permission_matches(grant, code) for grant in grants)
         }
         existing = {link.permission.code: link for link in role.permission_links}
+        for code, link in existing.items():
+            # The Managing Director is a fixed SRS role: broad visibility but
+            # no operational mutation. Remove stale grants left by older
+            # builds so a previous configuration cannot silently make it writable.
+            if code in FORCED_DENIALS.get(role_name, set()) or (role_name == "Managing Director" and code not in expanded):
+                db.delete(link)
         for code in expanded:
             if code not in existing:
                 db.add(RolePermission(role_id=role.id, permission_id=permissions[code].id, allowed=True))

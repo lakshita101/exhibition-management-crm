@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import require_role
+from app.document_service import register_external_document
 from app.routers.notifications import create_notification
 from app.models import Client, Lead, LeadActivity, LeadAttachment, LeadAuditLog, LeadFollowUp, User
 from app.schemas import ActivityCreate, FollowUpComplete, FollowUpCreate, LeadAssignment, LeadCreate, LeadResponse, LeadUpdate
@@ -466,7 +467,12 @@ async def upload_attachment(lead_id: int, attachment: UploadFile = File(...), ex
     stored_name = f"{lead.id}-{uuid.uuid4().hex}{suffix}"
     (ATTACHMENTS_DIRECTORY / stored_name).write_bytes(content)
     row = LeadAttachment(lead_id=lead.id, uploaded_by=executive.id, original_name=Path(attachment.filename or "attachment").name, stored_name=stored_name, content_type=attachment.content_type, size_bytes=len(content))
-    db.add(row); db.flush(); audit(db, lead, executive, "attachment_uploaded", {"attachment_id": row.id, "name": row.original_name}); db.commit(); db.refresh(row)
+    db.add(row); db.flush()
+    register_external_document(db, source_kind="lead_attachment", source_id=row.id,
+        source_path=ATTACHMENTS_DIRECTORY / stored_name, original_name=row.original_name,
+        content_type=row.content_type, size_bytes=row.size_bytes, uploaded_by=executive.id,
+        related_module="Lead", related_record_id=lead.id, document_type="Agreement")
+    audit(db, lead, executive, "attachment_uploaded", {"attachment_id": row.id, "name": row.original_name}); db.commit(); db.refresh(row)
     return {"id": row.id, "name": row.original_name, "size_bytes": row.size_bytes, "created_at": row.created_at}
 
 

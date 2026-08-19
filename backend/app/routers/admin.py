@@ -12,6 +12,17 @@ from app.utils import hash_password
 from app.audit import record_audit
 
 router = APIRouter(prefix="/api/admin", tags=["Administration"])
+ROLES_BY_DEPARTMENT = {
+    "Management": {"Administrator", "Managing Director"},
+    "Sales": {"Sales Manager", "Sales Executive"},
+    "Finance": {"Finance Team"},
+    "Design": {"Design Team"},
+}
+
+
+def validate_department_role(department: str | None, role_name: str) -> None:
+    if role_name not in ROLES_BY_DEPARTMENT.get(department or "", set()):
+        raise HTTPException(status_code=422, detail="Select a role that belongs to the chosen department")
 
 def serialize_user(user: User) -> UserResponse:
     return UserResponse(
@@ -95,6 +106,7 @@ def create_user(payload: AdminUserCreate, request: Request, current_user: User =
     try:
         if db.query(User).filter(User.email == payload.email).first():
             raise HTTPException(status_code=409, detail="A user with this email already exists")
+        validate_department_role(payload.department, payload.role)
         user = User(
             name=payload.name,
             email=payload.email,
@@ -118,6 +130,7 @@ def update_user(user_id: int, payload: AdminUserUpdate, request: Request, curren
     user = get_user(db, user_id)
     old = {"name": user.name, "email": user.email, "department": user.department, "role": user.role.name}
     changes = payload.model_dump(exclude_unset=True)
+    validate_department_role(changes.get("department", user.department), changes.get("role", user.role.name))
     if "email" in changes and db.query(User).filter(User.email == changes["email"], User.id != user_id).first():
         raise HTTPException(status_code=409, detail="A user with this email already exists")
     if "role" in changes:

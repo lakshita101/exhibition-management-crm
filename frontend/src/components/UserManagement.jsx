@@ -135,7 +135,7 @@ export default function UserManagement() {
       <label style={styles.label}>Department
         <select name="department" value={form.department} onChange={handleChange} style={styles.input}>
           <option value="">Select a department</option>
-          <option value="Admin">Admin</option>
+          <option value="Management">Management</option>
           <option value="Sales">Sales</option>
           <option value="Finance">Finance</option>
           <option value="Design">Design</option>

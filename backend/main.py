@@ -91,6 +91,8 @@ def seed_db():
             db.commit()
         from app.design_service import reconcile_confirmed_bookings
         reconcile_confirmed_bookings(db)
+        from app.document_service import reconcile_uploaded_documents
+        reconcile_uploaded_documents(db)
     finally:
         db.close()
 

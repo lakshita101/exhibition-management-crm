@@ -17,7 +17,7 @@ import DesignCoordination from './DesignCoordination';
 
 const titles={leads:'Lead workspace',clients:'Client workspace',exhibitions:'Exhibition workspace',booths:'Booth availability',designs:'Design coordination',quotations:'Quotation workspace',invoices:'Invoice workspace',tasks:'Tasks & calendar',documents:'Document library',communications:'Communication center',reports:'My reports',profile:'My profile'};
 const nav=[['leads','My leads',UserRoundCheck],['clients','My clients',Building2],['exhibitions','Exhibitions',CalendarDays],['booths','Booths & stalls',Blocks],['designs','Design requests',ClipboardCheck],['quotations','Quotations',FileText],['invoices','Invoices',ReceiptText],['tasks','Tasks & calendar',ClipboardCheck],['documents','Documents',FolderLock],['communications','Communications',MessagesSquare],['reports','Reports & analytics',BarChart3],['profile','My profile',UserRound]];
-titles.kpis='My business KPIs';
+titles.kpis='Business KPIs';
 nav.unshift(['kpis','Business KPIs',BarChart3]);
 
 export default function SalesExecutiveDashboard({user,onLogout,onUserUpdated}){

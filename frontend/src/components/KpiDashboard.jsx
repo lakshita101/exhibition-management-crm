@@ -4,6 +4,7 @@ import axios from 'axios';
 const groups = {
   sales: 'Sales KPIs', leads: 'Lead KPIs', customers: 'Customer KPIs',
   exhibitions: 'Exhibition KPIs', finance: 'Financial KPIs', operations: 'Operational KPIs',
+  design: 'Design workflow KPIs',
 };
 
 const labels = {
@@ -12,6 +13,7 @@ const labels = {
   active: 'Active', repeat: 'Repeat customers', retention_rate: 'Retention rate', satisfaction_score: 'Satisfaction score', upcoming: 'Upcoming', total_booths: 'Total booths', occupancy_rate: 'Occupancy rate', booth_revenue: 'Booth revenue',
   outstanding_payments: 'Outstanding payments', payments_received: 'Payments received', overdue_payments: 'Overdue payments', gst_collected: 'GST collected', profit_margin: 'Profit margin',
   completed_tasks: 'Completed tasks', pending_tasks: 'Pending tasks', employee_productivity: 'Employee productivity', average_follow_up_time_hours: 'Average follow-up time', average_resolution_time_hours: 'Average resolution time',
+  total_requests: 'Total requests', new_requests: 'New requests', in_progress_requests: 'In progress', client_review_requests: 'Client review', revision_requests: 'Revisions', approved_requests: 'Approved', overdue_requests: 'Overdue', due_today_requests: 'Due today', completed_design_tasks: 'Completed design tasks', pending_design_tasks: 'Pending design tasks',
 };
 
 const percentKeys = new Set(['sales_conversion_rate', 'target_achievement', 'sales_growth', 'retention_rate', 'occupancy_rate', 'profit_margin', 'employee_productivity']);
@@ -29,7 +31,7 @@ function valueOf(key, value) {
 export default function KpiDashboard() {
   const [filters, setFilters] = useState({ date_from: '', date_to: '' });
   const [data, setData] = useState(null);
-  const [options, setOptions] = useState({ exhibitions: [], sales_executives: [], clients: [], departments: [], countries: [] });
+  const [options, setOptions] = useState({ available_filters: [], exhibitions: [], sales_executives: [], clients: [], departments: [], countries: [] });
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const load = useCallback(async () => {
@@ -48,6 +50,7 @@ export default function KpiDashboard() {
   }, []);
   useEffect(() => { load(); const timer = setInterval(load, 300000); return () => clearInterval(timer); }, [load]);
   const select = (name, values, label) => <label>{label}<select value={filters[name] || ''} onChange={e => setFilters({ ...filters, [name]: e.target.value })}><option value="">All</option>{values.map(x => <option key={x.id ?? x} value={x.id ?? x}>{x.name ?? x}</option>)}</select></label>;
+  const canFilter = name => options.available_filters?.includes(name);
   const setPeriod = period => {
     const end = new Date(); const start = new Date(end);
     if (period === 'month') start.setDate(1);
@@ -58,10 +61,10 @@ export default function KpiDashboard() {
   };
 
   return <section className="part4-page">
-    <div className="part4-heading"><div><h2>Business KPI dashboard</h2></div><button onClick={load}>Refresh now</button></div>
-    <div className="part4-filters"><label>Period<select defaultValue="custom" onChange={e => e.target.value !== 'custom' && setPeriod(e.target.value)}><option value="custom">Custom</option><option value="month">This month</option><option value="quarter">This quarter</option><option value="year">This year</option></select></label><label>From<input type="date" value={filters.date_from || ''} onChange={e => setFilters({ ...filters, date_from: e.target.value })} /></label><label>To<input type="date" value={filters.date_to || ''} onChange={e => setFilters({ ...filters, date_to: e.target.value })} /></label>{select('exhibition_id', options.exhibitions, 'Exhibition')}{select('sales_executive_id', options.sales_executives, 'Sales executive')}{select('department', options.departments, 'Department')}{select('client_id', options.clients, 'Client')}{select('country', options.countries, 'Country')}<button onClick={() => setFilters({ date_from: '', date_to: '' })}>Clear</button></div>
+    <div className="part4-heading"><div><h2>Business KPIs</h2></div><button onClick={load}>Refresh now</button></div>
+    <div className="part4-filters"><label>Period<select defaultValue="custom" onChange={e => e.target.value !== 'custom' && setPeriod(e.target.value)}><option value="custom">Custom</option><option value="month">This month</option><option value="quarter">This quarter</option><option value="year">This year</option></select></label><label>From<input type="date" value={filters.date_from || ''} onChange={e => setFilters({ ...filters, date_from: e.target.value })} /></label><label>To<input type="date" value={filters.date_to || ''} onChange={e => setFilters({ ...filters, date_to: e.target.value })} /></label>{canFilter('exhibition_id') && select('exhibition_id', options.exhibitions, 'Exhibition')}{canFilter('sales_executive_id') && select('sales_executive_id', options.sales_executives, 'Sales executive')}{canFilter('department') && select('department', options.departments, 'Department')}{canFilter('client_id') && select('client_id', options.clients, 'Client')}{canFilter('country') && select('country', options.countries, 'Country')}<button onClick={() => setFilters({ date_from: '', date_to: '' })}>Clear</button></div>
     {error && <p className="part4-error">{String(error)}</p>}
-    {loading && !data ? <p>Loading KPIs…</p> : data && Object.entries(groups).map(([key, title]) => <div key={key} className="part4-section"><h3>{title}</h3><div className="part4-grid">{Object.entries(data[key] || {}).map(([metric, value]) => <article className="part4-card" key={metric}><span>{labels[metric] || metric.replaceAll('_', ' ')}</span><strong>{valueOf(metric, value)}</strong></article>)}</div></div>)}
+    {loading && !data ? <p>Loading KPIs…</p> : data && (data.visible_groups || []).map(key => <div key={key} className="part4-section"><h3>{groups[key]}</h3><div className="part4-grid">{Object.entries(data[key] || {}).map(([metric, value]) => <article className="part4-card" key={metric}><span>{labels[metric] || metric.replaceAll('_', ' ')}</span><strong>{valueOf(metric, value)}</strong></article>)}</div></div>)}
     {data?.data_notes && <details className="part4-notes"><summary>Data availability notes</summary>{Object.values(data.data_notes).map(note => <p key={note}>{note}</p>)}</details>}
   </section>;
 }

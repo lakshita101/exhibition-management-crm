@@ -12,6 +12,7 @@ from sqlalchemy import func
 
 from app.database import get_db
 from app.dependencies import require_role
+from app.document_service import register_external_document
 from app.models import (Client, ClientAttachment, ClientCommunication, ClientContact,
                         ClientExhibition, ClientQuotation, Exhibition, Invoice, User)
 
@@ -239,7 +240,12 @@ async def upload_attachment(client_id: int, category: str = Query(pattern="^(Agr
     content = await attachment.read()
     if not content or len(content) > 10 * 1024 * 1024: raise HTTPException(status_code=413, detail="File must be between 1 byte and 10 MB")
     CLIENT_UPLOADS.mkdir(parents=True, exist_ok=True); suffix = Path(attachment.filename or "file").suffix.lower(); stored = f"{client.id}-{uuid.uuid4().hex}{suffix}"; (CLIENT_UPLOADS / stored).write_bytes(content)
-    row = ClientAttachment(client_id=client.id, uploaded_by=user.id, category=category, original_name=Path(attachment.filename or "file").name, stored_name=stored, content_type=attachment.content_type, size_bytes=len(content)); db.add(row)
+    row = ClientAttachment(client_id=client.id, uploaded_by=user.id, category=category, original_name=Path(attachment.filename or "file").name, stored_name=stored, content_type=attachment.content_type, size_bytes=len(content)); db.add(row); db.flush()
+    register_external_document(db, source_kind="client_attachment", source_id=row.id,
+        source_path=CLIENT_UPLOADS / stored, original_name=row.original_name,
+        content_type=row.content_type, size_bytes=row.size_bytes, uploaded_by=user.id,
+        related_module="Client", related_record_id=client.id, document_type=category,
+        client_id=client.id)
     db.add(ClientCommunication(client_id=client.id, actor_id=user.id, communication_type="Document", summary=f"Uploaded {category.lower()}: {row.original_name}")); db.commit(); db.refresh(row)
     return {"id": row.id, "name": row.original_name, "category": row.category}
 

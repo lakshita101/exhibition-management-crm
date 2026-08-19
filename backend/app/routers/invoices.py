@@ -129,6 +129,27 @@ def sync_booth_from_payment(db, invoice, user):
     db.add(BoothAuditLog(booth_id=booth.id, actor_id=user.id, action=action, details=details))
 
 
+def sync_booth_from_invoice_sent(db, invoice, user):
+    """Move an accepted booth booking into collection after email delivery."""
+    if not invoice.booth_booking_id:
+        return
+    booking = db.query(BoothBooking).filter_by(id=invoice.booth_booking_id).first()
+    if not booking or booking.status not in {"Reserved", "Booked"}:
+        return
+    booth = db.query(Booth).filter_by(id=booking.booth_id).first()
+    if not booth:
+        return
+    booking.status = "Payment Pending"
+    booth.booking_status = "Payment Pending"
+    booth.availability_status = "Reserved"
+    db.add(BoothAuditLog(
+        booth_id=booth.id,
+        actor_id=user.id,
+        action="invoice_sent_payment_pending",
+        details=f'{{"invoice":"{invoice.invoice_number}","status":"Payment Pending"}}',
+    ))
+
+
 def calculate(lines, discount):
     subtotal = Decimal(0); gst = Decimal(0); calculated = []
     for line in lines:
@@ -295,6 +316,7 @@ def send_invoice(invoice_id: int, user: User = Depends(require_role(["Finance Te
     try: send_invoice_email(client.email, invoice, invoice_document_bytes(db, invoice))
     except Exception as exc: raise HTTPException(status_code=502, detail=f"Invoice email delivery failed: {exc}")
     invoice.sent_at = datetime.utcnow(); invoice.status = "Sent"; audit(db, invoice, user, "invoice_sent")
+    sync_booth_from_invoice_sent(db, invoice, user)
     db.commit(); return serialize(db, invoice)
 
 
