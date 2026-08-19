@@ -1,14 +1,17 @@
 import hashlib
+import hmac
 import json
 import os
+import re
 import secrets
 import smtplib
+import urllib.error
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, EmailStr, Field, TypeAdapter, model_validator
 from sqlalchemy import or_
@@ -16,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import get_current_user, require_role
-from app.models import (BusinessDocument, Client, CommunicationDeliveryLog, CommunicationTemplate,
+from app.models import (BusinessDocument, Client, CommunicationDeliveryLog,
                         DocumentVersion, Invoice, OutboundCommunication, SecureDocumentLink, User)
 
 router = APIRouter(prefix="/api/communications", tags=["Communication Management"])
@@ -36,7 +39,7 @@ class MessagePayload(BaseModel):
     recipient_name: str | None = None
     recipient_address: str = Field(min_length=3)
     subject: str | None = None
-    body: str = Field(min_length=1)
+    body: str = ""
     related_module: str | None = None
     related_record_id: int | None = None
     document_id: int | None = None
@@ -49,7 +52,17 @@ class MessagePayload(BaseModel):
         allowed = EMAIL_TYPES if self.channel == "Email" else WHATSAPP_TYPES if self.channel == "WhatsApp" else []
         if self.message_type not in allowed: raise ValueError("Invalid channel or message type")
         if self.channel == "Email": TypeAdapter(EmailStr).validate_python(self.recipient_address)
-        if self.scheduled_at and self.scheduled_at <= datetime.utcnow(): raise ValueError("Scheduled delivery must be in the future")
+        if self.channel == "WhatsApp":
+            self.recipient_address = normalize_whatsapp_recipient(self.recipient_address)
+        if not self.body.strip(): raise ValueError("Message body is required")
+        if self.scheduled_at:
+            # Browser date-time values are submitted as ISO-8601 timestamps with
+            # an offset. Store them as naive UTC because the existing SQLite
+            # columns and scheduler use naive UTC throughout the application.
+            if self.scheduled_at.tzinfo is not None:
+                self.scheduled_at = self.scheduled_at.astimezone(timezone.utc).replace(tzinfo=None)
+            if self.scheduled_at <= datetime.utcnow():
+                raise ValueError("Scheduled delivery must be in the future")
         if self.meeting_end_at and self.meeting_start_at and self.meeting_end_at <= self.meeting_start_at: raise ValueError("Meeting end must be after its start")
         return self
 
@@ -58,6 +71,16 @@ def allowed_types(user):
     if user.role.name == "Finance Team": return {"Email": ["Invoice", "Payment Reminder"], "WhatsApp": ["Payment Reminder"]}
     if user.role.name == "Sales Executive": return {"Email": ["Quotation", "Follow-up Reminder", "Meeting Invitation"], "WhatsApp": WHATSAPP_TYPES}
     return {"Email": EMAIL_TYPES, "WhatsApp": WHATSAPP_TYPES}
+
+
+def normalize_whatsapp_recipient(value):
+    recipient=re.sub(r"\D","",value or "")
+    if recipient.startswith("00"): recipient=recipient[2:]
+    default_country_code=re.sub(r"\D","",os.getenv("WHATSAPP_DEFAULT_COUNTRY_CODE",""))
+    if len(recipient)==10 and default_country_code: recipient=f"{default_country_code}{recipient}"
+    if not 8<=len(recipient)<=15:
+        raise ValueError("WhatsApp number must contain 8 to 15 digits and include the country code")
+    return recipient
 
 
 def query_for(db, user):
@@ -120,22 +143,75 @@ def send_email(db, row):
         server.send_message(message)
 
 
-def send_whatsapp(row):
+def upload_whatsapp_media(db,row,phone_id,token):
+    document=db.query(BusinessDocument).filter_by(id=row.document_id,is_archived=False).first()
+    version=db.query(DocumentVersion).filter_by(document_id=document.id,version_number=document.current_version).first() if document else None
+    path=DOCUMENT_STORAGE/(version.stored_name if version else "")
+    if not version or not path.is_file(): raise RuntimeError("The selected WhatsApp attachment could not be found")
+    boundary=f"----Globesctive{secrets.token_hex(12)}"
+    parts=[]
+    def field(name,value):
+        parts.extend([f"--{boundary}\r\n".encode(),f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode(),str(value).encode(),b"\r\n"])
+    field("messaging_product","whatsapp")
+    parts.extend([f"--{boundary}\r\n".encode(),f'Content-Disposition: form-data; name="file"; filename="{version.original_name}"\r\n'.encode(),f"Content-Type: {version.content_type}\r\n\r\n".encode(),path.read_bytes(),b"\r\n",f"--{boundary}--\r\n".encode()])
+    version_name=os.getenv("WHATSAPP_GRAPH_VERSION","v25.0")
+    request=urllib.request.Request(f"https://graph.facebook.com/{version_name}/{phone_id}/media",data=b"".join(parts),method="POST",headers={"Authorization":f"Bearer {token}","Content-Type":f"multipart/form-data; boundary={boundary}"})
+    try:
+        with urllib.request.urlopen(request,timeout=30) as response:
+            media_id=json.loads(response.read()).get("id")
+        if not media_id: raise RuntimeError("Meta did not return a media ID for the uploaded attachment")
+        return media_id,version
+    except urllib.error.HTTPError as exc:
+        raw=exc.read().decode("utf-8","replace")
+        try:
+            error=json.loads(raw).get("error",{});detail=error.get("error_data",{}).get("details") or error.get("message") or raw
+            if error.get("code"): detail=f"Meta error {error['code']}: {detail}"
+        except json.JSONDecodeError: detail=raw
+        raise RuntimeError(f"WhatsApp media upload failed with HTTP {exc.code}: {detail[:350]}") from exc
+
+
+def send_whatsapp(db,row):
     phone_id=os.getenv("WHATSAPP_PHONE_NUMBER_ID");token=os.getenv("WHATSAPP_ACCESS_TOKEN")
     if not phone_id or not token: raise RuntimeError("WhatsApp Cloud API is not configured")
     url=os.getenv("WHATSAPP_API_URL",f"https://graph.facebook.com/v21.0/{phone_id}/messages")
-    payload=json.dumps({"messaging_product":"whatsapp","to":row.recipient_address,"type":"text","text":{"body":row.body}}).encode()
+    recipient=normalize_whatsapp_recipient(row.recipient_address)
+    media_id=media_version=None
+    if getattr(row,"document_id",None): media_id,media_version=upload_whatsapp_media(db,row,phone_id,token)
+    if media_id:
+        media_type="image" if media_version.content_type.startswith("image/") else "document"
+        media={"id":media_id,"caption":row.body or ""}
+        if media_type=="document": media["filename"]=media_version.original_name
+        payload_data={"messaging_product":"whatsapp","recipient_type":"individual","to":recipient,"type":media_type,media_type:media}
+    else: payload_data={"messaging_product":"whatsapp","recipient_type":"individual","to":recipient,"type":"text","text":{"preview_url":False,"body":row.body}}
+    payload=json.dumps(payload_data).encode()
     request=urllib.request.Request(url,data=payload,method="POST",headers={"Authorization":f"Bearer {token}","Content-Type":"application/json"})
-    with urllib.request.urlopen(request,timeout=20) as response:
-        data=json.loads(response.read());return data.get("messages",[{}])[0].get("id")
+    try:
+        with urllib.request.urlopen(request,timeout=20) as response:
+            data=json.loads(response.read());return data.get("messages",[{}])[0].get("id")
+    except urllib.error.HTTPError as exc:
+        raw=exc.read().decode("utf-8","replace")
+        try:
+            error=json.loads(raw).get("error",{})
+            detail=error.get("error_user_msg") or error.get("error_data",{}).get("details") or error.get("message") or raw
+            if error.get("code"): detail=f"Meta error {error['code']}: {detail}"
+        except json.JSONDecodeError: detail=raw
+        raise RuntimeError(f"WhatsApp Cloud API returned HTTP {exc.code}: {detail[:350]}") from exc
 
 
 def dispatch(db, row):
     row.status="Sending";row.error=None;db.flush()
     try:
-        provider_id=send_whatsapp(row) if row.channel=="WhatsApp" else (send_email(db,row) or None)
-        row.status="Sent";row.sent_at=datetime.utcnow();row.provider_message_id=provider_id
-        db.add(CommunicationDeliveryLog(communication_id=row.id,status="Sent",provider_response=json.dumps({"provider_message_id":provider_id})))
+        provider_id=send_whatsapp(db,row) if row.channel=="WhatsApp" else (send_email(db,row) or None)
+        row.provider_message_id=provider_id
+        if row.channel=="WhatsApp":
+            # A successful /messages response only means Meta accepted the
+            # request. `sent`, `delivered`, `read` and asynchronous failures
+            # are authoritative only when received through the webhook.
+            row.status="Sending"
+            db.add(CommunicationDeliveryLog(communication_id=row.id,status="Accepted by Meta",provider_response=json.dumps({"provider_message_id":provider_id})))
+        else:
+            row.status="Sent";row.sent_at=datetime.utcnow()
+            db.add(CommunicationDeliveryLog(communication_id=row.id,status="Sent"))
     except Exception as exc:
         row.status="Failed";row.failed_at=datetime.utcnow();row.error=str(exc)[:500];row.retry_count+=1
         db.add(CommunicationDeliveryLog(communication_id=row.id,status="Failed",provider_response=row.error))
@@ -145,9 +221,17 @@ def dispatch(db, row):
 def options(user:User=Depends(require_role(ROLES)),db:Session=Depends(get_db)):
     clients=db.query(Client).filter_by(is_archived=False)
     if user.role.name=="Sales Executive":clients=clients.filter(Client.assigned_to==user.id)
+    public_url=os.getenv("PUBLIC_API_URL","")
+    webhook_configured=bool(os.getenv("WHATSAPP_WEBHOOK_VERIFY_TOKEN") and public_url.startswith("https://") and "localhost" not in public_url)
     return {"types":allowed_types(user),"statuses":STATUSES,"whatsapp_available":bool(os.getenv("WHATSAPP_PHONE_NUMBER_ID") and os.getenv("WHATSAPP_ACCESS_TOKEN")),
+            "whatsapp_webhook_configured":webhook_configured,
+            "whatsapp_webhook_url":f"{public_url.rstrip('/')}/api/communications/webhooks/whatsapp" if public_url else None,
             "clients":[{"id":x.id,"name":x.company_name,"email":x.email,"phone":x.phone} for x in clients.order_by(Client.company_name).all()],
-            "documents":[{"id":x.id,"name":x.name,"code":x.document_code} for x in db.query(BusinessDocument).filter_by(is_archived=False).order_by(BusinessDocument.name).all()]}
+            "documents":[{"id":x.id,"name":x.name,"code":x.document_code,
+                          "filename":(v.original_name if (v:=db.query(DocumentVersion).filter_by(document_id=x.id,version_number=x.current_version).first()) else None),
+                          "content_type":v.content_type if v else None,"can_preview":bool(v and v.extension in {".pdf",".jpg",".jpeg",".png"}),
+                          "preview_url":f"http://localhost:8000/api/documents/{x.id}/preview"}
+                         for x in db.query(BusinessDocument).filter_by(is_archived=False).order_by(BusinessDocument.name).all()]}
 
 
 @router.get("")
@@ -167,14 +251,17 @@ def create(payload:MessagePayload,user:User=Depends(require_role(ROLES)),db:Sess
         if not client:raise HTTPException(status_code=404,detail="Client not found")
         if user.role.name=="Sales Executive" and client.assigned_to!=user.id:raise HTTPException(status_code=403,detail="Client is not assigned to you")
     body=payload.body
-    if payload.document_id:body=f"{body}\n\nSecure document link: {secure_link(db,payload.document_id,user.id)}"
+    if payload.document_id and payload.channel=="Email":body=f"{body}\n\nSecure document link: {secure_link(db,payload.document_id,user.id)}"
     state="Scheduled" if payload.scheduled_at else "Queued" if payload.send_now else "Draft"
     row=OutboundCommunication(channel=payload.channel,message_type=payload.message_type,recipient_name=payload.recipient_name,
         recipient_address=payload.recipient_address.strip(),subject=payload.subject,body=body,status=state,related_module=payload.related_module,
         related_record_id=payload.related_record_id,client_id=payload.client_id,document_id=payload.document_id,scheduled_at=payload.scheduled_at,
-        queued_at=datetime.utcnow() if state=="Queued" else None,event_start_at=payload.meeting_start_at,event_end_at=payload.meeting_end_at,created_by=user.id)
+        queued_at=datetime.utcnow() if state=="Queued" else None,event_start_at=payload.meeting_start_at,event_end_at=payload.meeting_end_at,
+        created_by=user.id)
     db.add(row);db.flush();row.communication_code=f"COMM-{row.id:07d}"
-    db.add(CommunicationDeliveryLog(communication_id=row.id,status=state));db.commit();db.refresh(row);return serialize(row)
+    db.add(CommunicationDeliveryLog(communication_id=row.id,status="Created"))
+    if state!="Draft": db.add(CommunicationDeliveryLog(communication_id=row.id,status=state))
+    db.commit();db.refresh(row);return serialize(row)
 
 
 @router.post("/{message_id}/send")
@@ -193,17 +280,50 @@ def cancel(message_id:int,user:User=Depends(require_role(ROLES)),db:Session=Depe
     row.status="Cancelled";db.add(CommunicationDeliveryLog(communication_id=row.id,status="Cancelled"));db.commit();return serialize(row)
 
 
+@router.get("/webhooks/whatsapp")
+def verify_whatsapp_webhook(
+    mode:str|None=Query(None,alias="hub.mode"),
+    verify_token:str|None=Query(None,alias="hub.verify_token"),
+    challenge:str|None=Query(None,alias="hub.challenge"),
+):
+    expected=os.getenv("WHATSAPP_WEBHOOK_VERIFY_TOKEN")
+    if not expected: raise HTTPException(status_code=503,detail="WhatsApp webhook verification is not configured")
+    if mode!="subscribe" or not secrets.compare_digest(verify_token or "",expected):
+        raise HTTPException(status_code=403,detail="WhatsApp webhook verification failed")
+    return Response(content=challenge or "",media_type="text/plain")
+
+
 @router.post("/webhooks/whatsapp")
-def whatsapp_webhook(payload:dict,db:Session=Depends(get_db)):
+async def whatsapp_webhook(request:Request,db:Session=Depends(get_db)):
+    body=await request.body()
+    app_secret=os.getenv("WHATSAPP_APP_SECRET")
+    signature=request.headers.get("x-hub-signature-256","")
+    if app_secret:
+        expected="sha256="+hmac.new(app_secret.encode(),body,hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(signature,expected): raise HTTPException(status_code=401,detail="Invalid WhatsApp webhook signature")
+    try: payload=json.loads(body)
+    except json.JSONDecodeError: raise HTTPException(status_code=400,detail="Invalid WhatsApp webhook payload")
+    rank={"Sent":1,"Delivered":2,"Read":3}
     for entry in payload.get("entry",[]):
         for change in entry.get("changes",[]):
             for item in change.get("value",{}).get("statuses",[]):
                 row=db.query(OutboundCommunication).filter_by(provider_message_id=item.get("id")).first()
                 if row and item.get("status") in {"sent","delivered","read","failed"}:
-                    value=item["status"].title();row.status=value
+                    value=item["status"].title()
+                    if value=="Failed" or rank.get(value,0)>=rank.get(row.status,0): row.status=value
+                    if value=="Sent" and not row.sent_at: row.sent_at=datetime.utcnow()
                     if value=="Delivered":row.delivered_at=datetime.utcnow()
-                    if value=="Read":row.read_at=datetime.utcnow()
-                    if value=="Failed":row.failed_at=datetime.utcnow()
+                    if value=="Read":
+                        row.delivered_at=row.delivered_at or datetime.utcnow()
+                        row.read_at=datetime.utcnow()
+                    if value=="Failed":
+                        row.failed_at=datetime.utcnow()
+                        errors=item.get("errors") or change.get("value",{}).get("errors") or []
+                        if errors:
+                            error=errors[0]
+                            details=error.get("error_data",{}).get("details") or error.get("message") or error.get("title") or "Delivery failed"
+                            row.error=f"Meta error {error.get('code','unknown')}: {details}"[:500]
+                        else: row.error="Meta reported that the WhatsApp message failed"
                     db.add(CommunicationDeliveryLog(communication_id=row.id,status=value,provider_response=json.dumps(item)))
     db.commit();return {"received":True}
 

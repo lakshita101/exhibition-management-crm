@@ -38,7 +38,7 @@ export default function KpiDashboard() {
     setLoading(true); setError('');
     try {
       const token = localStorage.getItem('token') || sessionStorage.getItem('token');
-      const params = Object.fromEntries(Object.entries(filters).filter(([, value]) => value));
+      const params = { ...Object.fromEntries(Object.entries(filters).filter(([, value]) => value)), _t: Date.now() };
       const result = await axios.get('http://localhost:8000/api/dashboard/kpis', { params, headers: { Authorization: `Bearer ${token}` } });
       setData(result.data.data);
     } catch (err) { setError(err.response?.data?.message || err.response?.data?.detail || 'Unable to load KPI dashboard'); }
@@ -61,7 +61,7 @@ export default function KpiDashboard() {
   };
 
   return <section className="part4-page">
-    <div className="part4-heading"><div><h2>Business KPIs</h2></div><button onClick={load}>Refresh now</button></div>
+    <div className="part4-heading"><div><h2>Business KPIs</h2></div><button onClick={() => load()}>Refresh now</button></div>
     <div className="part4-filters"><label>Period<select defaultValue="custom" onChange={e => e.target.value !== 'custom' && setPeriod(e.target.value)}><option value="custom">Custom</option><option value="month">This month</option><option value="quarter">This quarter</option><option value="year">This year</option></select></label><label>From<input type="date" value={filters.date_from || ''} onChange={e => setFilters({ ...filters, date_from: e.target.value })} /></label><label>To<input type="date" value={filters.date_to || ''} onChange={e => setFilters({ ...filters, date_to: e.target.value })} /></label>{canFilter('exhibition_id') && select('exhibition_id', options.exhibitions, 'Exhibition')}{canFilter('sales_executive_id') && select('sales_executive_id', options.sales_executives, 'Sales executive')}{canFilter('department') && select('department', options.departments, 'Department')}{canFilter('client_id') && select('client_id', options.clients, 'Client')}{canFilter('country') && select('country', options.countries, 'Country')}<button onClick={() => setFilters({ date_from: '', date_to: '' })}>Clear</button></div>
     {error && <p className="part4-error">{String(error)}</p>}
     {loading && !data ? <p>Loading KPIs…</p> : data && (data.visible_groups || []).map(key => <div key={key} className="part4-section"><h3>{groups[key]}</h3><div className="part4-grid">{Object.entries(data[key] || {}).map(([metric, value]) => <article className="part4-card" key={metric}><span>{labels[metric] || metric.replaceAll('_', ' ')}</span><strong>{valueOf(metric, value)}</strong></article>)}</div></div>)}

@@ -49,7 +49,7 @@ export default function AdminDashboard({ user, onLogout, onUserUpdated }) {
   const [view, setView] = useState('Overview');
 
   const sidebar = (
-    <aside style={styles.sidebar}>
+    <aside className="crm-role-sidebar" style={styles.sidebar}>
       <div style={styles.brand}><BarChart3 size={25} /> <span>Globesctive CRM</span></div>
       <div style={styles.nav}>
         {navigation.map(({ label, icon: Icon }) => (
@@ -58,7 +58,7 @@ export default function AdminDashboard({ user, onLogout, onUserUpdated }) {
           </button>
         ))}
       </div>
-      <div style={styles.identity}><strong>{user?.name || 'Admin User'}</strong><span>{user?.role || 'Administrator'}</span></div>
+      <div className="crm-sidebar-identity" style={styles.identity}><strong>{user?.name || 'Admin User'}</strong><span>{user?.role || 'Administrator'}</span></div>
       <button onClick={onLogout} style={styles.logout}><LogOut size={19} /> Sign out</button>
     </aside>
   );

@@ -35,7 +35,7 @@ export default function SalesManagerDashboard({ user, onLogout, onUserUpdated })
         <button onClick={() => setView('communications')} style={{ ...styles.navItem, ...(view === 'communications' ? styles.navActive : {}) }}><MessagesSquare size={19} /> Communications</button>
         <button onClick={() => setView('reports')} style={{ ...styles.navItem, ...(view === 'reports' ? styles.navActive : {}) }}><BarChart3 size={19} /> Reports & analytics</button>
         <button onClick={() => setView('profile')} style={{ ...styles.navItem, ...(view === 'profile' ? styles.navActive : {}) }}><UserRound size={19} /> My profile</button>
-        <div style={styles.identity}><strong>{user.name}</strong><span>Sales Manager</span></div>
+        <div className="crm-sidebar-identity" style={styles.identity}><strong>{user.name}</strong><span>Sales Manager</span></div>
         <button onClick={onLogout} style={styles.logout}><LogOut size={18} /> Sign out</button>
       </aside>
       <main className="crm-role-main" style={styles.main}>

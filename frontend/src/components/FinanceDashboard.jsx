@@ -34,7 +34,7 @@ export default function FinanceDashboard({ user, onLogout, onUserUpdated }) {
       {nav('communications', <MessagesSquare size={18} />, 'Communications')}
       {nav('reports', <BarChart3 size={18} />, 'Reports & analytics')}
       {nav('profile', <UserRound size={18} />, 'My profile')}
-      <div style={styles.identity}><strong>{user.name}</strong><span>Finance Team</span></div>
+      <div className="crm-sidebar-identity" style={styles.identity}><strong>{user.name}</strong><span>Finance Team</span></div>
       <button onClick={onLogout} style={styles.logout}><LogOut size={18} /> Sign out</button>
     </aside>
     <main className="crm-role-main" style={styles.main}>

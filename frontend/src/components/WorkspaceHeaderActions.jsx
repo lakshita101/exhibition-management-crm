@@ -1,9 +1,9 @@
-import { LogOut, Search, Settings, UserRound } from 'lucide-react';
+import { Search, Settings, UserRound } from 'lucide-react';
 import { useState } from 'react';
 import NotificationCenter from './NotificationCenter';
 import './Module22UI.css';
 
-export default function WorkspaceHeaderActions({ user, onProfile, onSettings, onLogout }) {
+export default function WorkspaceHeaderActions({ user, onProfile, onSettings }) {
   const [query, setQuery] = useState('');
   const [searchMessage, setSearchMessage] = useState('');
   const photoUrl = user?.profile_photo ? `http://localhost:8000${user.profile_photo}` : null;
@@ -38,9 +38,6 @@ export default function WorkspaceHeaderActions({ user, onProfile, onSettings, on
           {photoUrl ? <img src={photoUrl} alt="" /> : <UserRound size={19} />}
         </span>
         <span className="crm-header-user"><strong>{user?.name || 'User'}</strong><small>{user?.role || 'Account'}</small></span>
-      </button>
-      <button type="button" className="crm-header-icon crm-logout-control" onClick={onLogout} aria-label="Sign out" title="Sign out">
-        <LogOut size={19} />
       </button>
     </div>
   );

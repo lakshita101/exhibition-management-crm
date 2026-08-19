@@ -187,9 +187,12 @@ def apply_compatibility_migrations():
             connection.execute(text("UPDATE sales_tasks SET updated_at = created_at WHERE updated_at IS NULL"))
             connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_sales_tasks_task_code ON sales_tasks (task_code)"))
         communication_columns = {column["name"] for column in inspector.get_columns("outbound_communications")} if "outbound_communications" in table_names else set()
-        for column_name in ("event_start_at", "event_end_at"):
+        communication_additions = {
+            "event_start_at": "DATETIME", "event_end_at": "DATETIME",
+        }
+        for column_name, definition in communication_additions.items():
             if communication_columns and column_name not in communication_columns:
-                connection.execute(text(f"ALTER TABLE outbound_communications ADD COLUMN {column_name} DATETIME"))
+                connection.execute(text(f"ALTER TABLE outbound_communications ADD COLUMN {column_name} {definition}"))
         report_columns = {column["name"] for column in inspector.get_columns("report_history")} if "report_history" in table_names else set()
         if report_columns and "snapshot_json" not in report_columns:
             connection.execute(text("ALTER TABLE report_history ADD COLUMN snapshot_json TEXT"))

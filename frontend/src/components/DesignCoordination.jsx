@@ -9,7 +9,7 @@ const errorText=e=>e.response?.data?.message||e.response?.data?.detail||'Unable 
 
 export default function DesignCoordination({user}){
   const [rows,setRows]=useState([]);const [options,setOptions]=useState({designers:[],stages:[]});const [selected,setSelected]=useState(null);const [error,setError]=useState('');const [message,setMessage]=useState('');const [feedback,setFeedback]=useState('');const [designer,setDesigner]=useState('');
-  const load=useCallback(async()=>{setError('');try{const [r,o]=await Promise.all([api.get(''),api.get('/options')]);setRows(r.data);setOptions(o.data);}catch(e){setError(errorText(e));}},[]);
+  const load=useCallback(async()=>{setError('');try{const params={_t:Date.now()};const [r,o]=await Promise.all([api.get('',{params}),api.get('/options',{params})]);setRows(r.data);setOptions(o.data);}catch(e){setError(errorText(e));}},[]);
   useEffect(()=>{const initial=window.setTimeout(load,0);return()=>window.clearTimeout(initial);},[load]);
   const open=async id=>{setError('');setMessage('');try{const {data}=await api.get(`/${id}`);setSelected(data);setDesigner(data.assigned_designer_id||'');}catch(e){setError(errorText(e));}};
   const act=async(fn,text)=>{setError('');setMessage('');try{await fn();setMessage(text);await open(selected.id);await load();}catch(e){setError(errorText(e));}};
