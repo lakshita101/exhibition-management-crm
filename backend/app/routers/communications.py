@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.dependencies import get_current_user, require_role
 from app.models import (BusinessDocument, Client, CommunicationDeliveryLog,
-                        DocumentVersion, Invoice, OutboundCommunication, SecureDocumentLink, User)
+                        DocumentVersion, Invoice, OutboundCommunication, SecureDocumentLink, SystemTemplate, User)
 
 router = APIRouter(prefix="/api/communications", tags=["Communication Management"])
 public_router = APIRouter(prefix="/api/shared-documents", tags=["Secure Document Sharing"])
@@ -231,7 +231,9 @@ def options(user:User=Depends(require_role(ROLES)),db:Session=Depends(get_db)):
                           "filename":(v.original_name if (v:=db.query(DocumentVersion).filter_by(document_id=x.id,version_number=x.current_version).first()) else None),
                           "content_type":v.content_type if v else None,"can_preview":bool(v and v.extension in {".pdf",".jpg",".jpeg",".png"}),
                           "preview_url":f"http://localhost:8000/api/documents/{x.id}/preview"}
-                         for x in db.query(BusinessDocument).filter_by(is_archived=False).order_by(BusinessDocument.name).all()]}
+                         for x in db.query(BusinessDocument).filter_by(is_archived=False).order_by(BusinessDocument.name).all()],
+            "message_templates":[{"id":x.id,"name":x.name,"subject":x.subject,"body":x.body}
+                                 for x in db.query(SystemTemplate).filter_by(template_type="Message",is_active=True).order_by(SystemTemplate.name).all()]}
 
 
 @router.get("")

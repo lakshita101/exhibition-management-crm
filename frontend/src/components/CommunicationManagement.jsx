@@ -10,7 +10,7 @@ const stamp=value=>value?new Date(`${value}Z`).toLocaleString():'—';
 const errorDetail=e=>{const detail=e.response?.data?.detail;return Array.isArray(detail)?detail.map(x=>x.msg.replace(/^Value error,\s*/,'')).join(' · '):detail||e.message||'Request failed.'};
 
 export default function CommunicationManagement(){
-  const [rows,setRows]=useState([]),[options,setOptions]=useState({types:{Email:[],WhatsApp:[]},statuses:[],clients:[],documents:[],whatsapp_available:false});
+  const [rows,setRows]=useState([]),[options,setOptions]=useState({types:{Email:[],WhatsApp:[]},statuses:[],clients:[],documents:[],message_templates:[],whatsapp_available:false});
   const [filters,setFilters]=useState({channel:'',status:''}),[form,setForm]=useState(blank()),[show,setShow]=useState(false),[preview,setPreview]=useState(null);
   const [message,setMessage]=useState(''),[error,setError]=useState(''),[modalError,setModalError]=useState(''),[saving,setSaving]=useState(false);
   const config=useCallback(()=>({headers:{Authorization:`Bearer ${localStorage.getItem('token')||sessionStorage.getItem('token')}`}}),[]);
@@ -36,6 +36,7 @@ export default function CommunicationManagement(){
     {show&&<div className="comm-modal"><form onSubmit={save}><header><h3>New communication</h3><button type="button" onClick={()=>setShow(false)}><X/></button></header>{modalError&&<div className="comm-modal-error">{String(modalError)}</div>}<div className="comm-form">
       <label>Channel *<select value={form.channel} onChange={e=>changeChannel(e.target.value)}><option>Email</option><option disabled={!options.whatsapp_available}>WhatsApp{options.whatsapp_available?'':' · Not configured'}</option></select></label>
       <label>Message type *<select required value={form.message_type} onChange={e=>setForm({...form,message_type:e.target.value})}>{(options.types[form.channel]||[]).map(x=><option key={x}>{x}</option>)}</select></label>
+      {form.channel==='WhatsApp'&&<label>Saved message template<select value="" onChange={e=>{const selected=options.message_templates.find(x=>x.id===Number(e.target.value));if(selected)setForm({...form,body:selected.body,subject:selected.subject||form.subject})}}><option value="">Write a new message</option>{options.message_templates.map(x=><option value={x.id} key={x.id}>{x.name}</option>)}</select></label>}
       <label>Client<select value={form.client_id} onChange={e=>selectClient(e.target.value)}><option value="">Select client</option>{options.clients.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
       <label>Recipient name<input value={form.recipient_name} onChange={e=>setForm({...form,recipient_name:e.target.value})}/></label>
       <label>{form.channel==='Email'?'Email address':'WhatsApp number with country code'} *<input required type={form.channel==='Email'?'email':'tel'} placeholder={form.channel==='WhatsApp'?'919876543210':''} value={form.recipient_address} onChange={e=>setForm({...form,recipient_address:e.target.value})}/></label>

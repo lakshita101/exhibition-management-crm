@@ -3,8 +3,6 @@ import {
   BarChart3,
   ClipboardCheck,
   FolderLock,
-  LayoutDashboard,
-  LogOut,
   Menu,
   MessagesSquare,
   ReceiptText,
@@ -27,9 +25,9 @@ import KpiDashboard from './KpiDashboard';
 import { AuditTrail, RolesPermissions, SystemSettings } from './SystemAdministration';
 import DesignCoordination from './DesignCoordination';
 import './Part4.css';
+import BrandMark from './BrandMark';
 
 const navigation = [
-  { label: 'Overview', icon: LayoutDashboard, active: true },
   { label: 'Business KPIs', icon: BarChart3 },
   { label: 'Users', icon: Users },
   { label: 'Invoices', icon: ReceiptText },
@@ -46,11 +44,11 @@ const navigation = [
 
 export default function AdminDashboard({ user, onLogout, onUserUpdated }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [view, setView] = useState('Overview');
+  const [view, setView] = useState('Business KPIs');
 
   const sidebar = (
     <aside className="crm-role-sidebar" style={styles.sidebar}>
-      <div style={styles.brand}><BarChart3 size={25} /> <span>Globesctive CRM</span></div>
+      <div style={styles.brand}><BrandMark size={25}/></div>
       <div style={styles.nav}>
         {navigation.map(({ label, icon: Icon }) => (
           <button key={label} onClick={() => { setView(label); setSidebarOpen(false); }} style={{ ...styles.navItem, ...(view === label ? styles.navActive : {}) }}>
@@ -59,13 +57,12 @@ export default function AdminDashboard({ user, onLogout, onUserUpdated }) {
         ))}
       </div>
       <div className="crm-sidebar-identity" style={styles.identity}><strong>{user?.name || 'Admin User'}</strong><span>{user?.role || 'Administrator'}</span></div>
-      <button onClick={onLogout} style={styles.logout}><LogOut size={19} /> Sign out</button>
     </aside>
   );
 
   return (
     <div className="crm-dashboard-shell" style={styles.page}>
-      <div style={{ ...styles.mobileSidebar, transform: sidebarOpen ? 'translateX(0)' : 'translateX(-100%)' }}>
+      <div className="crm-mobile-sidebar" style={{ ...styles.mobileSidebar, transform: sidebarOpen ? 'translateX(0)' : 'translateX(-100%)' }}>
         <button onClick={() => setSidebarOpen(false)} style={styles.close}><X size={22} /></button>
         {sidebar}
       </div>
@@ -81,7 +78,7 @@ export default function AdminDashboard({ user, onLogout, onUserUpdated }) {
           <WorkspaceHeaderActions user={user} onProfile={() => setView('My profile')} onSettings={() => setView('Settings')} onLogout={onLogout} />
         </header>
 
-        {view === 'Business KPIs' || view === 'Overview' ? <KpiDashboard /> : view === 'Users' ? <UserManagement /> : view === 'Invoices' ? <InvoiceManagement user={user} /> : view === 'Tasks & calendar' ? <TaskCalendar user={user} /> : view === 'Documents' ? <DocumentManagement /> : view === 'Communications' ? <CommunicationManagement /> : view === 'Design requests' ? <DesignCoordination user={user} /> : view === 'Roles & permissions' ? <RolesPermissions /> : view === 'Audit trail' ? <AuditTrail /> : view === 'Reports & analytics' ? <ReportsAnalytics user={user} /> : view === 'Settings' ? <SystemSettings /> : <ManagerProfile user={user} onUserUpdated={onUserUpdated} />}
+        {view === 'Business KPIs' ? <KpiDashboard /> : view === 'Users' ? <UserManagement /> : view === 'Invoices' ? <InvoiceManagement user={user} /> : view === 'Tasks & calendar' ? <TaskCalendar user={user} /> : view === 'Documents' ? <DocumentManagement /> : view === 'Communications' ? <CommunicationManagement /> : view === 'Design requests' ? <DesignCoordination user={user} /> : view === 'Roles & permissions' ? <RolesPermissions /> : view === 'Audit trail' ? <AuditTrail /> : view === 'Reports & analytics' ? <ReportsAnalytics user={user} /> : view === 'Settings' ? <SystemSettings /> : <ManagerProfile user={user} onUserUpdated={onUserUpdated} />}
       </main>
     </div>
   );

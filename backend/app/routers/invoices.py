@@ -15,8 +15,8 @@ from app.database import get_db
 from app.dependencies import require_role
 from app.routers.notifications import create_notification
 from app.models import (Booth, BoothAuditLog, BoothBooking, Client, ClientQuotation,
-                        Invoice, InvoiceAuditLog, InvoiceLineItem, InvoicePayment,
-                        QuotationLineItem, User)
+                        DesignRequest, Invoice, InvoiceAuditLog, InvoiceLineItem, InvoicePayment,
+                        Lead, LeadActivity, QuotationLineItem, User)
 
 router = APIRouter(prefix="/api/invoices", tags=["Invoice Management"])
 ROLES = ["Sales Executive", "Sales Manager", "Finance Team", "Administrator"]
@@ -329,12 +329,27 @@ def mark_sent(invoice_id: int, user: User = Depends(require_role(["Finance Team"
 def record_payment(invoice_id: int, payload: PaymentPayload, user: User = Depends(require_role(["Finance Team", "Administrator"])), db: Session = Depends(get_db)):
     invoice = get_invoice(db, invoice_id, user)
     if invoice.status in {"Draft", "Cancelled", "Paid"}: raise HTTPException(status_code=409, detail="Payment cannot be recorded for this invoice")
+    if invoice.status == "Generated": raise HTTPException(status_code=409, detail="Send the invoice to the client before recording payment")
     if money(payload.amount) > money(invoice.balance_due): raise HTTPException(status_code=422, detail="Payment cannot exceed the balance due")
     payment = InvoicePayment(invoice_id=invoice.id, receipt_number="PENDING", amount=money(payload.amount),
         payment_method=payload.payment_method, status="Paid", reference=payload.reference, notes=payload.notes, received_by=user.id)
     db.add(payment); db.flush(); payment.receipt_number = f"RCT-{datetime.utcnow().year}-{payment.id:06d}"
     invoice.paid_amount = money(invoice.paid_amount) + payment.amount; refresh_status(invoice)
     sync_booth_from_payment(db, invoice, user)
+    if money(invoice.balance_due) == 0 and money(invoice.amount) > 0:
+        client = db.query(Client).filter_by(id=invoice.client_id).first()
+        if client:
+            client.workflow_stage = "Closed Client"
+            if client.client_type == "Design Client":
+                lead_id = client.converted_from_lead_id
+                if not lead_id:
+                    request = db.query(DesignRequest).filter_by(client_id=client.id).order_by(DesignRequest.id.desc()).first()
+                    lead_id = request.lead_id if request else None
+                lead = db.query(Lead).filter_by(id=lead_id).first() if lead_id else None
+                if lead and lead.status != "Converted":
+                    lead.status = "Converted"
+                    db.add(LeadActivity(lead_id=lead.id, actor_id=user.id, activity_type="Conversion",
+                        description=f"Design Client closed after full payment of {invoice.invoice_number}"))
     audit(db, invoice, user, "payment_recorded", f"{payment.receipt_number}: {payment.amount} via {payload.payment_method}")
     db.commit(); db.refresh(payment)
     return {"invoice": serialize(db, invoice, True), "receipt_number": payment.receipt_number}

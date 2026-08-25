@@ -27,7 +27,9 @@ def _notification(db: Session, recipient_id: int | None, request: DesignRequest,
 
 
 def ensure_design_request(db: Session, booking, actor_id: int | None = None) -> DesignRequest | None:
-    """Create exactly one design project for a confirmed booth booking."""
+    """Legacy guard: booth clients never enter the Design Team workflow."""
+    if not booking.client or (booking.client.client_type or "Design Client") == "Booth Client":
+        return None
     existing = db.query(DesignRequest).filter_by(booking_id=booking.id).first()
     if existing:
         return existing
@@ -79,11 +81,5 @@ def ensure_design_request(db: Session, booking, actor_id: int | None = None) -> 
 
 
 def reconcile_confirmed_bookings(db: Session) -> int:
-    created = 0
-    for booking in db.query(BoothBooking).filter(BoothBooking.status.in_(["Confirmed", "Occupied", "Completed"])).all():
-        if not db.query(DesignRequest).filter_by(booking_id=booking.id).first():
-            if ensure_design_request(db, booking, booking.sales_executive_id):
-                created += 1
-    if created:
-        db.commit()
-    return created
+    # Design requests now originate from qualified design leads, never booth bookings.
+    return 0

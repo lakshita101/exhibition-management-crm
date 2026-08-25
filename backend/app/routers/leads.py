@@ -18,18 +18,18 @@ from app.database import get_db
 from app.dependencies import require_role
 from app.document_service import register_external_document
 from app.routers.notifications import create_notification
-from app.models import Client, Lead, LeadActivity, LeadAttachment, LeadAuditLog, LeadFollowUp, User
+from app.models import Client, ClientQuotation, DesignRequest, Invoice, Lead, LeadActivity, LeadAttachment, LeadAuditLog, LeadFollowUp, User
 from app.schemas import ActivityCreate, FollowUpComplete, FollowUpCreate, LeadAssignment, LeadCreate, LeadResponse, LeadUpdate
 
 router = APIRouter(prefix="/api/leads", tags=["Lead Management"])
 
 LEAD_SOURCES = {"Website", "Walk-in", "Referral", "LinkedIn", "Facebook", "Instagram", "Email Campaign", "Telephone", "Trade Show", "Existing Client"}
-LEAD_STATUSES = {"New", "Assigned", "Contacted", "Follow-up", "Meeting Scheduled", "Proposal Sent", "Negotiation", "Won", "Lost"}
+LEAD_STATUSES = {"New", "Assigned", "Contacted", "Follow-up", "Meeting Scheduled", "Design Request", "Design Approved", "Negotiation", "Won", "Lost"}
 PRIORITIES = {"Low", "Medium", "High", "Urgent"}
 STATUS_TRANSITIONS = {
     "New": {"Assigned", "Lost"}, "Assigned": {"Contacted", "Lost"},
-    "Contacted": {"Follow-up", "Lost"}, "Follow-up": {"Meeting Scheduled", "Lost"},
-    "Meeting Scheduled": {"Proposal Sent", "Lost"}, "Proposal Sent": {"Negotiation", "Lost"},
+    "Contacted": {"Follow-up", "Meeting Scheduled", "Lost"}, "Follow-up": {"Meeting Scheduled", "Lost"},
+    "Meeting Scheduled": {"Lost"}, "Design Request": {"Lost"}, "Design Approved": {"Negotiation", "Lost"},
     "Negotiation": {"Won", "Lost"}, "Won": set(), "Lost": set(), "Converted": set(),
     "Active": {"Contacted", "Follow-up", "Lost"},
 }
@@ -90,7 +90,7 @@ def convert_won_lead(db: Session, lead: Lead, executive: User) -> Client:
         return existing
     if lead.email and db.query(Client).filter(func.lower(Client.email) == lead.email.lower()).first():
         raise HTTPException(status_code=409, detail="A client with this email already exists")
-    client = Client(company_name=lead.company_name, contact_person=lead.contact_person, email=lead.email,
+    client = Client(company_name=lead.company_name, client_type="Design Client", workflow_stage="Design Approved", contact_person=lead.contact_person, email=lead.email,
                     phone=lead.phone, industry=lead.industry, country=lead.country, city=lead.city,
                     address=", ".join(value for value in (lead.city, lead.country) if value),
                     status="Active", exhibition=lead.exhibition, assigned_to=lead.assigned_to or executive.id,
@@ -321,7 +321,34 @@ async def import_leads(file: UploadFile = File(...), executive: User = Depends(r
 
 @router.get("/{lead_id}", response_model=LeadResponse)
 def get_lead(lead_id: int, executive: User = Depends(require_role(["Sales Executive"])), db: Session = Depends(get_db)):
-    return serialize(owned_lead(db, lead_id, executive))
+    lead = owned_lead(db, lead_id, executive)
+    result = serialize(lead)
+    request = db.query(DesignRequest).filter_by(lead_id=lead.id).first()
+    if request:
+        result.design_request_id = request.id
+        result.design_stage = request.current_stage
+    client = db.query(Client).filter_by(converted_from_lead_id=lead.id).first()
+    if client:
+        result.client_id = client.id
+        result.client_workflow_stage = client.workflow_stage
+        quote_query = db.query(ClientQuotation).filter_by(client_id=client.id)
+        if request:
+            quote_query = quote_query.filter(ClientQuotation.design_request_id == request.id)
+        quote = quote_query.order_by(ClientQuotation.id.desc()).first()
+        if quote:
+            result.quotation_id = quote.id
+            result.quotation_number = quote.quotation_number
+            result.quotation_status = quote.status
+            invoice = db.query(Invoice).filter_by(quotation_id=quote.id).order_by(Invoice.id.desc()).first()
+            if invoice:
+                from app.routers.invoices import payment_status
+                result.invoice_id = invoice.id
+                result.invoice_number = invoice.invoice_number
+                result.invoice_status = invoice.status
+                result.payment_status = payment_status(db, invoice)
+                result.amount_paid = float(invoice.paid_amount or 0)
+                result.balance_due = float(invoice.balance_due or 0)
+    return result
 
 
 @router.post("/{lead_id}/assign", response_model=LeadResponse)

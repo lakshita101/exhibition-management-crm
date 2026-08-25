@@ -9,6 +9,7 @@ venv/
 *.db
 backend/uploads/
 backend/booth_uploads/
+backend/quotation_uploads/
 backend/client_uploads/
 backend/document_storage/
 backend/exhibition_uploads/

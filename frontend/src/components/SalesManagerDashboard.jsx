@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { BarChart3, Blocks, Building2, CalendarDays, ClipboardCheck, FileText, FolderLock, LogOut, MessagesSquare, ReceiptText, UserRound, Users } from 'lucide-react';
+import { BarChart3, Blocks, Building2, CalendarDays, ClipboardCheck, FileText, FolderLock, MessagesSquare, ReceiptText, UserRound, Users } from 'lucide-react';
 import BoothManagement from './BoothManagement';
 import BusinessDashboard from './BusinessDashboard';
 import ClientManagement from './ClientManagement';
@@ -15,13 +15,14 @@ import ReportsAnalytics from './ReportsAnalytics';
 import KpiDashboard from './KpiDashboard';
 import DesignCoordination from './DesignCoordination';
 import './SalesManagerDashboard.css';
+import BrandMark from './BrandMark';
 
 export default function SalesManagerDashboard({ user, onLogout, onUserUpdated }) {
   const [view, setView] = useState('dashboard');
   return (
     <div className="crm-dashboard-shell" style={styles.page}>
       <aside className="crm-role-sidebar" style={styles.sidebar}>
-        <div style={styles.brand}><BarChart3 size={25} /> <span>Globesctive CRM</span></div>
+        <div style={styles.brand}><BrandMark size={25}/></div>
         <button onClick={() => setView('dashboard')} style={{ ...styles.navItem, ...(view === 'dashboard' ? styles.navActive : {}) }}><Users size={19} /> Team performance</button>
         <button onClick={() => setView('kpis')} style={{ ...styles.navItem, ...(view === 'kpis' ? styles.navActive : {}) }}><BarChart3 size={19} /> Business KPIs</button>
         <button onClick={() => setView('clients')} style={{ ...styles.navItem, ...(view === 'clients' ? styles.navActive : {}) }}><Building2 size={19} /> Team clients</button>
@@ -36,7 +37,6 @@ export default function SalesManagerDashboard({ user, onLogout, onUserUpdated })
         <button onClick={() => setView('reports')} style={{ ...styles.navItem, ...(view === 'reports' ? styles.navActive : {}) }}><BarChart3 size={19} /> Reports & analytics</button>
         <button onClick={() => setView('profile')} style={{ ...styles.navItem, ...(view === 'profile' ? styles.navActive : {}) }}><UserRound size={19} /> My profile</button>
         <div className="crm-sidebar-identity" style={styles.identity}><strong>{user.name}</strong><span>Sales Manager</span></div>
-        <button onClick={onLogout} style={styles.logout}><LogOut size={18} /> Sign out</button>
       </aside>
       <main className="crm-role-main" style={styles.main}>
         <header className="crm-role-header" style={styles.header}>

@@ -8,6 +8,10 @@
   --crm-background: #f4f7fb;
   --crm-danger: #dc2626;
   --crm-success: #15803d;
+  --crm-content-max: 1440px;
+  --crm-page-pad-x: clamp(24px, 3vw, 48px);
+  --crm-page-pad-top: 36px;
+  --crm-section-gap: 24px;
   color-scheme: light;
 }
 
@@ -73,7 +77,7 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { cursor: no
 }
 .crm-page-search:focus-within { border-color: #93b4f8; box-shadow: 0 0 0 3px rgba(37, 99, 235, .1); }
 .crm-page-search input { min-width: 0; width: 100%; border: 0; outline: 0; background: transparent; color: var(--crm-text); font-size: 13px; }
-.crm-page-search input::placeholder { color: #94a3b8; }
+.crm-page-search input::placeholder { color: #64748b; }
 .crm-header-icon, .crm-header-avatar {
   display: grid;
   place-items: center;
@@ -213,12 +217,34 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { cursor: no
   letter-spacing: -.04em !important;
 }
 .crm-role-header,
-.design-shell > main > header { margin-bottom: 28px !important; }
+.design-shell > main > header { margin-bottom: var(--crm-section-gap) !important; }
+.crm-role-main,
+.design-shell > main {
+  flex: 1 !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: var(--crm-content-max) !important;
+  margin: 0 auto !important;
+  padding: var(--crm-page-pad-top) var(--crm-page-pad-x) 60px !important;
+  box-sizing: border-box !important;
+}
+.crm-role-main > :is(.lead-module,.client-module,.exhibition-module,.booth-module,.quote-module,.invoice-module,.task-module,.document-module,.communication-module,.reports-workspace),
+.design-shell > main > :is(.lead-module,.client-module,.exhibition-module,.booth-module,.quote-module,.invoice-module,.task-module,.document-module,.communication-module,.reports-workspace) {
+  width: 100%;
+  margin-top: 0 !important;
+}
+.crm-role-main > :is(section,div),
+.design-shell > main > :is(section,div) { min-width: 0; }
+.crm-role-main :is(.part4-page,.settings-workspace,.reports-workspace),
+.design-shell > main :is(.part4-page,.settings-workspace,.reports-workspace) {
+  width: 100%;
+  max-width: none;
+}
 .design-shell { align-items: stretch; }
 .design-shell > aside { width: 250px !important; height: auto !important; min-height: 100vh !important; align-self: stretch; }
 .crm-app-footer nav { display: flex; flex-wrap: wrap; gap: 16px; }
 .crm-app-footer a { color: #475569; text-decoration: none; }
-.crm-app-footer a:hover { color: var(--crm-primary); text-decoration: underline; }
+.crm-app-footer a:hover { color: var(--crm-primary-readable, #1d4ed8); text-decoration: underline; }
 
 /* Shared control and data presentation rules across legacy module styles. */
 :where(.crm-application) table { width: 100%; border-collapse: collapse; }
@@ -240,6 +266,28 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { cursor: no
 
 @media (max-width: 900px) {
   .crm-dashboard-shell { display: block !important; }
+  .crm-sidebar-column { display: none !important; }
+  .crm-mobile-sidebar {
+    position: fixed !important;
+    inset: 0 auto 0 0 !important;
+    z-index: 1000 !important;
+    display: block !important;
+    width: min(290px, 86vw) !important;
+    overflow-y: auto !important;
+    background: #111c35 !important;
+    box-shadow: 12px 0 30px rgba(15, 23, 42, .28);
+    transition: transform .2s ease;
+  }
+  .crm-mobile-sidebar .crm-role-sidebar {
+    display: flex !important;
+    width: 100% !important;
+    min-height: 100vh !important;
+    overflow: visible !important;
+    white-space: normal !important;
+  }
+  .crm-mobile-sidebar .crm-role-sidebar > div:nth-child(2) { display: grid !important; }
+  .crm-mobile-sidebar .crm-role-sidebar button { display: flex !important; width: 100% !important; }
+  .crm-role-header > button:first-child { display: inline-grid !important; place-items: center; }
   .crm-role-sidebar {
     position: static !important;
     width: 100% !important;

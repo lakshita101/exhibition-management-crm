@@ -9,6 +9,7 @@ from app.database import get_db
 from app.models import User, AuditLog, UserSession
 from app.audit import record_audit
 from app import schemas, utils, dependencies
+from app.settings_service import validate_password
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
 UPLOADS_DIRECTORY = Path(__file__).resolve().parents[2] / "uploads"
@@ -227,6 +228,8 @@ def reset_password(body: schemas.ResetPasswordRequest, request: Request, db: Ses
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
+    try: validate_password(db, body.new_password)
+    except ValueError as exc: raise HTTPException(422, str(exc)) from exc
     user.password_hash = utils.hash_password(body.new_password)
     user.failed_login_attempts = 0
     user.locked_until = None

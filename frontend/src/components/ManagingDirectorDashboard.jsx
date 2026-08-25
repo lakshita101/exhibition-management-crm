@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { BarChart3, ClipboardCheck, LayoutDashboard, LogOut, UserRound } from 'lucide-react';
+import { BarChart3, ClipboardCheck, LayoutDashboard, UserRound } from 'lucide-react';
 import BusinessDashboard from './BusinessDashboard';
 import DirectorApprovals from './DirectorApprovals';
 import KpiDashboard from './KpiDashboard';
@@ -7,6 +7,7 @@ import ManagerProfile from './ManagerProfile';
 import ReportsAnalytics from './ReportsAnalytics';
 import WorkspaceHeaderActions from './WorkspaceHeaderActions';
 import './Part4.css';
+import BrandMark from './BrandMark';
 
 const views = [
   ['dashboard', 'Executive Dashboard', LayoutDashboard],
@@ -26,10 +27,9 @@ export default function ManagingDirectorDashboard({ user, onLogout, onUserUpdate
           : <ManagerProfile user={user} onUserUpdated={onUserUpdated} />;
   return <div className="crm-dashboard-shell" style={styles.page}>
     <aside className="crm-role-sidebar" style={styles.sidebar}>
-      <div style={styles.brand}><BarChart3 size={24}/><span>Globesctive CRM</span></div>
+      <div style={styles.brand}><BrandMark size={24}/></div>
       {views.map(([key, label, Icon]) => <button key={key} onClick={() => setView(key)} style={{ ...styles.nav, ...(view === key ? styles.active : {}) }}><Icon size={18}/>{label}</button>)}
       <div className="crm-sidebar-identity"><strong>{user.name}</strong><span>Managing Director</span></div>
-      <button onClick={onLogout} style={styles.logout}><LogOut size={18}/>Sign out</button>
     </aside>
     <main className="crm-role-main" style={styles.main}>
       <header className="crm-role-header" style={styles.header}><div><p style={styles.eyebrow}>MANAGEMENT</p><h1 style={styles.title}>{title}</h1></div><WorkspaceHeaderActions user={user} onProfile={() => setView('profile')} onSettings={() => setView('profile')} onLogout={onLogout}/></header>

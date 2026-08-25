@@ -44,7 +44,6 @@ class ResetPasswordRequest(BaseModel):
     token: str
     new_password: str
 
-    _password_strength = field_validator("new_password")(strong_password)
 
 class AdminUserCreate(BaseModel):
     name: str
@@ -53,7 +52,6 @@ class AdminUserCreate(BaseModel):
     department: Optional[str] = None
     role: str
 
-    _password_strength = field_validator("password")(strong_password)
 
 class AdminUserUpdate(BaseModel):
     name: Optional[str] = None
@@ -67,7 +65,6 @@ class AccountStatusUpdate(BaseModel):
 class AdminPasswordReset(BaseModel):
     new_password: str
 
-    _password_strength = field_validator("new_password")(strong_password)
 
 class ProfileUpdate(BaseModel):
     name: Optional[str] = None
@@ -179,6 +176,19 @@ class LeadResponse(BaseModel):
     exhibition: Optional[str]
     is_archived: bool
     created_at: datetime
+    design_request_id: Optional[int] = None
+    design_stage: Optional[str] = None
+    client_id: Optional[int] = None
+    client_workflow_stage: Optional[str] = None
+    quotation_id: Optional[int] = None
+    quotation_number: Optional[str] = None
+    quotation_status: Optional[str] = None
+    invoice_id: Optional[int] = None
+    invoice_number: Optional[str] = None
+    invoice_status: Optional[str] = None
+    payment_status: Optional[str] = None
+    amount_paid: Optional[float] = None
+    balance_due: Optional[float] = None
 
 class ActivityCreate(BaseModel):
     activity_type: str

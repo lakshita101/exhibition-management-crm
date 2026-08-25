@@ -16,7 +16,7 @@ ROLE_PERMISSIONS = {
         "exhibitions.read", "booths.read", "quotations.read", "invoices.read",
         "payments.read", "tasks.read", "documents.read", "notifications.read",
         "communications.read", "reports.read", "reports.export", "reports.print",
-        "designs.read", "audit.read", "settings.read", "backups.read",
+        "designs.read", "audit.read",
     },
     "Sales Manager": {
         "dashboard.read", "leads.*", "clients.*", "exhibitions.*", "booths.*",

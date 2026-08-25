@@ -25,6 +25,9 @@ app.add_middleware(SecurityMiddleware)
 uploads_directory = Path(__file__).resolve().parent / "uploads"
 uploads_directory.mkdir(exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=uploads_directory), name="uploads")
+branding_uploads_directory = Path(__file__).resolve().parent / "branding_uploads"
+branding_uploads_directory.mkdir(exist_ok=True)
+app.mount("/branding-files", StaticFiles(directory=branding_uploads_directory), name="branding-files")
 client_uploads_directory = Path(__file__).resolve().parent / "client_uploads"
 client_uploads_directory.mkdir(exist_ok=True)
 app.mount("/client-files", StaticFiles(directory=client_uploads_directory), name="client-files")
@@ -56,6 +59,7 @@ app.include_router(communications.public_router)
 app.include_router(reports.router)
 app.include_router(governance.router)
 app.include_router(designs.router)
+app.include_router(designs.public_router)
 
 
 @app.exception_handler(HTTPException)

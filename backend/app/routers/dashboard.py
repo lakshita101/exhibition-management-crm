@@ -10,7 +10,7 @@ from app.models import Client, Exhibition, Invoice, Lead, Role, SalesTask, User
 from app.schemas import DashboardResponse
 
 router = APIRouter(prefix="/api/dashboard", tags=["Dashboard"])
-ACTIVE_LEAD_STATUSES = ("Active", "Assigned", "Contacted", "Follow-up", "Meeting Scheduled", "Proposal Sent", "Negotiation")
+ACTIVE_LEAD_STATUSES = ("Active", "Assigned", "Contacted", "Follow-up", "Meeting Scheduled", "Design Request", "Design Approved", "Negotiation")
 CONVERTED_LEAD_STATUSES = ("Converted", "Won")
 
 

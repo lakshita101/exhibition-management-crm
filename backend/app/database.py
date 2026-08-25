@@ -1,4 +1,5 @@
 import os
+import re
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker, declarative_base
 from dotenv import load_dotenv
@@ -15,6 +16,45 @@ engine = create_engine(DATABASE_URL, **engine_kwargs)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
+
+def _relax_legacy_design_request_links():
+    """Allow lead-originated design requests that are not tied to a booth booking."""
+    if not DATABASE_URL.startswith("sqlite"):
+        return
+    inspector = inspect(engine)
+    if "design_requests" not in inspector.get_table_names():
+        return
+    columns = {column["name"]: column for column in inspector.get_columns("design_requests")}
+    targets = ("exhibition_id", "booth_id", "booking_id")
+    if all(columns.get(name, {}).get("nullable", True) for name in targets):
+        return
+    with engine.connect() as connection:
+        create_sql = connection.execute(text("SELECT sql FROM sqlite_master WHERE type='table' AND name='design_requests'")) .scalar()
+        connection.commit()
+        if not create_sql:
+            return
+        for name in targets:
+            create_sql = re.sub(rf"(\b{name}\b\s+INTEGER)\s+NOT NULL", r"\1", create_sql, flags=re.IGNORECASE)
+        names = [column["name"] for column in inspector.get_columns("design_requests")]
+        quoted = ", ".join(f'"{name}"' for name in names)
+        connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
+        connection.exec_driver_sql("PRAGMA legacy_alter_table=ON")
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        try:
+            connection.exec_driver_sql("ALTER TABLE design_requests RENAME TO design_requests_legacy")
+            connection.exec_driver_sql(create_sql)
+            connection.exec_driver_sql(f"INSERT INTO design_requests ({quoted}) SELECT {quoted} FROM design_requests_legacy")
+            connection.exec_driver_sql("DROP TABLE design_requests_legacy")
+            connection.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS ix_design_requests_request_code ON design_requests (request_code)")
+            for name in ("client_id", "exhibition_id", "booth_id", "booking_id", "sales_executive_id", "assigned_designer_id", "status", "current_stage"):
+                connection.exec_driver_sql(f"CREATE INDEX IF NOT EXISTS ix_design_requests_{name} ON design_requests ({name})")
+            connection.exec_driver_sql("COMMIT")
+        except Exception:
+            connection.exec_driver_sql("ROLLBACK")
+            raise
+        finally:
+            connection.exec_driver_sql("PRAGMA foreign_keys=ON")
+
 def get_db():
     db = SessionLocal()
     try:
@@ -27,6 +67,7 @@ def apply_compatibility_migrations():
     if not DATABASE_URL.startswith("sqlite"):
         return
 
+    _relax_legacy_design_request_links()
     inspector = inspect(engine)
     table_names = inspector.get_table_names()
     if "users" not in table_names:
@@ -66,6 +107,7 @@ def apply_compatibility_migrations():
             if lead_columns and column_name not in lead_columns:
                 connection.execute(text(f"ALTER TABLE leads ADD COLUMN {column_name} {definition}"))
         if lead_columns:
+            connection.execute(text("UPDATE leads SET status = 'Meeting Scheduled' WHERE status = 'Proposal Sent'"))
             connection.execute(text("""
                 UPDATE leads
                 SET exhibition = CASE
@@ -81,6 +123,8 @@ def apply_compatibility_migrations():
         client_columns = {column["name"] for column in inspector.get_columns("clients")} if "clients" in table_names else set()
         client_additions = {
             "client_code": "VARCHAR(30)", "company_logo": "VARCHAR(255)",
+            "client_type": "VARCHAR(30) NOT NULL DEFAULT 'Design Client'",
+            "workflow_stage": "VARCHAR(50) NOT NULL DEFAULT 'Active'",
             "gst_vat_number": "VARCHAR(60)", "website": "VARCHAR(255)",
             "industry": "VARCHAR(100)", "address": "TEXT", "country": "VARCHAR(80)",
             "state": "VARCHAR(80)", "city": "VARCHAR(80)", "pin_code": "VARCHAR(20)",
@@ -94,6 +138,10 @@ def apply_compatibility_migrations():
                 connection.execute(text(f"ALTER TABLE clients ADD COLUMN {column_name} {definition}"))
         if client_columns:
             connection.execute(text("UPDATE clients SET client_code = printf('CLIENT-%06d', id) WHERE client_code IS NULL"))
+            connection.execute(text("UPDATE clients SET client_type = 'Design Client' WHERE client_type IS NULL OR trim(client_type) = ''"))
+            if "booth_bookings" in table_names:
+                connection.execute(text("UPDATE clients SET client_type = 'Booth Client', workflow_stage = COALESCE(workflow_stage, 'Booth Client Created') WHERE id IN (SELECT DISTINCT client_id FROM booth_bookings)"))
+            connection.execute(text("UPDATE clients SET workflow_stage = 'Active' WHERE workflow_stage IS NULL OR trim(workflow_stage) = ''"))
             connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_clients_client_code ON clients (client_code)"))
         exhibition_columns = {column["name"] for column in inspector.get_columns("exhibitions")} if "exhibitions" in table_names else set()
         exhibition_additions = {
@@ -144,16 +192,25 @@ def apply_compatibility_migrations():
             connection.execute(text("CREATE INDEX IF NOT EXISTS ix_client_quotations_booth_booking_id ON client_quotations (booth_booking_id)"))
         quotation_additions = {
             "exhibition_id": "INTEGER", "booth_id": "INTEGER", "sales_executive_id": "INTEGER",
+            "design_request_id": "INTEGER",
             "issue_date": "DATE", "expiry_date": "DATE", "currency": "VARCHAR(10) NOT NULL DEFAULT 'INR'",
             "subtotal": "NUMERIC(12, 2) NOT NULL DEFAULT 0", "gst_rate": "NUMERIC(5, 2) NOT NULL DEFAULT 18",
             "gst_amount": "NUMERIC(12, 2) NOT NULL DEFAULT 0", "discount": "NUMERIC(12, 2) NOT NULL DEFAULT 0",
-            "notes": "TEXT", "revision_number": "INTEGER NOT NULL DEFAULT 1", "approved_by": "INTEGER",
+            "notes": "TEXT", "booth_details": "TEXT", "manpower_details": "TEXT", "transportation_details": "TEXT",
+            "revision_number": "INTEGER NOT NULL DEFAULT 1", "approved_by": "INTEGER",
             "approved_at": "DATETIME", "sent_at": "DATETIME", "accepted_at": "DATETIME",
             "rejected_at": "DATETIME", "converted_at": "DATETIME",
         }
         for column_name, definition in quotation_additions.items():
             if quotation_columns and column_name not in quotation_columns:
                 connection.execute(text(f"ALTER TABLE client_quotations ADD COLUMN {column_name} {definition}"))
+        design_columns = {column["name"] for column in inspector.get_columns("design_requests")} if "design_requests" in table_names else set()
+        if design_columns and "lead_id" not in design_columns:
+            connection.execute(text("ALTER TABLE design_requests ADD COLUMN lead_id INTEGER"))
+            connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_design_requests_lead_id ON design_requests (lead_id)"))
+        version_columns = {column["name"] for column in inspector.get_columns("design_versions")} if "design_versions" in table_names else set()
+        if version_columns and "extra_document_ids" not in version_columns:
+            connection.execute(text("ALTER TABLE design_versions ADD COLUMN extra_document_ids TEXT"))
         invoice_columns = {column["name"] for column in inspector.get_columns("invoices")} if "invoices" in table_names else set()
         if invoice_columns and "booth_booking_id" not in invoice_columns:
             connection.execute(text("ALTER TABLE invoices ADD COLUMN booth_booking_id INTEGER"))

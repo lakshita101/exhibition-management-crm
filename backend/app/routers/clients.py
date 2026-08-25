@@ -41,10 +41,32 @@ class ClientUpdate(BaseModel):
     phone: str | None = None
     landline: str | None = None
     account_manager: str | None = None
+    status: str = "Active"
     assigned_to: int | None = None
     status: str | None = None
     primary_contact: str | None = None
     mobile: str | None = None
+
+
+class ClientCreate(BaseModel):
+    company_name: str = Field(min_length=1)
+    contact_person: str = Field(min_length=1)
+    email: EmailStr
+    phone: str = Field(min_length=10)
+    gst_vat_number: str | None = None
+    website: str | None = None
+    industry: str | None = None
+    address: str | None = None
+    country: str | None = None
+    state: str | None = None
+    city: str | None = None
+    pin_code: str | None = None
+    billing_address: str | None = None
+    shipping_address: str | None = None
+    secondary_contact: str | None = None
+    landline: str | None = None
+    account_manager: str | None = None
+    assigned_to: int | None = None
 
 
 class ContactCreate(BaseModel):
@@ -83,6 +105,8 @@ def serialize(client: Client):
     return {
         "id": client.id, "client_id": client.client_code or f"CLIENT-{client.id:06d}",
         "company_name": client.company_name,
+        "client_type": client.client_type or "Design Client",
+        "workflow_stage": client.workflow_stage or "Active",
         "company_logo": f"/client-files/{client.company_logo}" if client.company_logo else None,
         "gst_vat_number": client.gst_vat_number, "website": client.website,
         "industry": client.industry, "address": client.address, "country": client.country,
@@ -98,9 +122,13 @@ def serialize(client: Client):
 
 
 @router.get("")
-def list_clients(search: str | None = None, archived: bool = False,
+def list_clients(search: str | None = None, archived: bool = False, client_type: str | None = None,
                  user: User = Depends(require_role(["Sales Executive", "Sales Manager"])), db: Session = Depends(get_db)):
     query = scoped_query(db, user)
+    if client_type:
+        if client_type not in {"Design Client", "Booth Client"}:
+            raise HTTPException(status_code=422, detail="Client type must be Design Client or Booth Client")
+        query = query.filter(Client.client_type == client_type)
     if archived:
         query = query.filter(Client.is_archived.is_(True))
     elif not search:
@@ -109,6 +137,42 @@ def list_clients(search: str | None = None, archived: bool = False,
         value = f"%{search.strip()}%"
         query = query.filter(or_(Client.client_code.ilike(value), Client.company_name.ilike(value), Client.email.ilike(value), Client.phone.ilike(value)))
     return [serialize(item) for item in query.order_by(Client.created_at.desc()).all()]
+
+
+@router.post("", status_code=status.HTTP_201_CREATED)
+def create_client(payload: ClientCreate,
+                  user: User = Depends(require_role(["Sales Executive", "Sales Manager"])),
+                  db: Session = Depends(get_db)):
+    email = str(payload.email).strip().lower()
+    if db.query(Client).filter(func.lower(Client.email) == email).first():
+        raise HTTPException(status_code=409, detail="A client with this email address already exists")
+    assigned_to = user.id if user.role.name == "Sales Executive" else payload.assigned_to
+    if payload.status not in {"Active", "Inactive"}:
+        raise HTTPException(status_code=422, detail="Status must be Active or Inactive")
+    if user.role.name == "Sales Manager" and assigned_to:
+        executive = db.query(User).filter(User.id == assigned_to, User.role.has(name="Sales Executive")).first()
+        if not executive:
+            raise HTTPException(status_code=422, detail="Assigned account manager must be a Sales Executive")
+    row = Client(
+        client_code="PENDING", client_type="Booth Client", workflow_stage="Booth Client Created",
+        company_name=payload.company_name.strip(), contact_person=payload.contact_person.strip(),
+        email=email, phone=payload.phone.strip(), industry=payload.industry,
+        gst_vat_number=payload.gst_vat_number, website=payload.website, address=payload.address,
+        country=payload.country, state=payload.state, city=payload.city, pin_code=payload.pin_code,
+        billing_address=payload.billing_address, shipping_address=payload.shipping_address,
+        secondary_contact=payload.secondary_contact, landline=payload.landline,
+        status=payload.status,
+        assigned_to=assigned_to, account_manager_name=payload.account_manager or (user.name if user.role.name == "Sales Executive" else None),
+    )
+    db.add(row); db.flush(); row.client_code = f"CLIENT-{row.id:06d}"
+    db.add(ClientCommunication(client_id=row.id, actor_id=user.id, communication_type="Client Creation", summary="Booth Client created"))
+    db.commit(); db.refresh(row)
+    return serialize(row)
+
+
+@router.get("/options/sales-executives")
+def sales_executive_options(user: User = Depends(require_role(["Sales Executive", "Sales Manager"])), db: Session = Depends(get_db)):
+    return [{"id": item.id, "name": item.name} for item in db.query(User).filter(User.role.has(name="Sales Executive"), User.is_active.is_(True)).order_by(User.name).all()]
 
 
 @router.get("/options/exhibitions")

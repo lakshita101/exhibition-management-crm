@@ -3,7 +3,7 @@ import { Eye, EyeOff, Lock, Mail, AlertCircle, CheckCircle2 } from 'lucide-react
 import axios from 'axios';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const PASSWORD_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*(),.?":{}|<>]).{8,}$/;
+const PASSWORD_REGEX = /^.{8,}$/;
 
 export default function LoginPage({ onLogin, sessionMessage = '' }) {
   const [formData, setFormData] = useState({
@@ -134,7 +134,7 @@ export default function LoginPage({ onLogin, sessionMessage = '' }) {
 
     setResetEmailError(emailInvalid ? 'Enter correct email format' : '');
     setResetErrors({
-      password: passwordInvalid ? 'Password needs 8+ characters, uppercase, lowercase, number & special character' : '',
+      password: passwordInvalid ? 'Password must be at least 8 characters. Additional rules are checked when you reset it.' : '',
       confirm: mismatch ? 'Passwords do not match' : '',
     });
     if (emailInvalid || passwordInvalid || mismatch) return;

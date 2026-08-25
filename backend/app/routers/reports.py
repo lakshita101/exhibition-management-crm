@@ -3,9 +3,12 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from io import BytesIO, StringIO
 import csv
+import base64
 import json
+import mimetypes
 import os
 import smtplib
+from pathlib import Path
 from email.message import EmailMessage
 from zoneinfo import ZoneInfo
 
@@ -22,10 +25,24 @@ from app.models import (Booth, BoothBooking, Client, ClientExhibition, ClientQuo
                         LeadFollowUp, ReportHistory, SalesTask, ScheduledReport, User)
 from app.routers.invoices import simple_pdf
 from app.routers.leads import build_xlsx
+from app.settings_service import get_plain_setting
 
 router = APIRouter(prefix="/api/reports", tags=["Reports & Analytics"])
 ROLES = ["Administrator", "Managing Director", "Sales Manager", "Sales Executive", "Finance Team", "Design Team"]
 MANAGERS = ["Administrator", "Sales Manager"]
+
+
+def branding_details(db: Session):
+    company = get_plain_setting(db, "company.name", "Globesctive Exhibition")
+    color = get_plain_setting(db, "branding.primary_color", "#2563eb")
+    logo = get_plain_setting(db, "branding.logo_url", None)
+    logo_data = None
+    if logo and str(logo).startswith("/branding-files/"):
+        path = Path(__file__).resolve().parents[2] / "branding_uploads" / Path(str(logo)).name
+        if path.is_file():
+            mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+            logo_data = f"data:{mime};base64,{base64.b64encode(path.read_bytes()).decode()}"
+    return company, color, logo, logo_data
 
 CATALOG = {
     "daily-sales": ("Sales", "Daily Sales Report"), "weekly-sales": ("Sales", "Weekly Sales Report"),
@@ -71,9 +88,8 @@ class SchedulePayload(ReportRequest):
 def allowed_catalog(user):
     items = []
     for key, (category, title) in CATALOG.items():
-        if user.role.name == "Managing Director" and category != "Finance": continue
-        if user.role.name == "Finance Team" and category not in {"Finance", "Tasks"}: continue
-        if user.role.name == "Design Team" and category not in {"Exhibitions", "Tasks"}: continue
+        if user.role.name == "Finance Team" and category != "Finance": continue
+        if user.role.name == "Design Team" and category != "Tasks": continue
         if user.role.name == "Sales Executive" and category == "Finance": continue
         items.append({"key": key, "category": category, "title": title})
     return items
@@ -120,7 +136,11 @@ def match_common(row, filters):
                 "industry": "industry", "country": "country", "lead_source": "lead_source", "payment_status": "payment_status"}
     for filter_key, row_key in mappings.items():
         wanted = filters.get(filter_key)
-        if wanted not in (None, "") and str(row.get(row_key) or "") != str(wanted): return False
+        if wanted not in (None, ""):
+            actual = row.get(row_key)
+            if filter_key in {"industry", "country", "lead_source", "payment_status"}:
+                if str(actual or "").strip().casefold() != str(wanted).strip().casefold(): return False
+            elif str(actual or "") != str(wanted): return False
     return in_range(row.get("date"), filters)
 
 
@@ -272,7 +292,7 @@ def period_label(value, frequency):
     return str(value.year)
 
 
-def run_report(db,user,key,filters):
+def run_report(db,user,key,filters,include_comparison=True):
     validate_report(key,user); category,title=CATALOG[key]
     if key=="product-sales": rows=product_rows(db,user)
     elif key=="revenue-forecast": rows=forecast_rows(db,user)
@@ -336,7 +356,16 @@ def run_report(db,user,key,filters):
     chart_types={"lead-ageing":"heatmap","conversion-ratio":"funnel","industry-distribution":"pie","revenue-forecast":"area"}
     if key in {"daily-sales","weekly-sales","monthly-sales","quarterly-sales","annual-sales"}: chart_type="line"
     else: chart_type=chart_types.get(key,"bar")
-    return {"report_key":key,"title":title,"category":category,"generated_at":datetime.utcnow().isoformat(),"metrics":metrics,"chart":chart,"chart_type":chart_type,"rows":rows,"row_count":len(rows)}
+    result={"report_key":key,"title":title,"category":category,"generated_at":datetime.utcnow().isoformat(),"metrics":metrics,"chart":chart,"chart_type":chart_type,"rows":rows,"row_count":len(rows)}
+    if include_comparison and filters.get("date_from") and filters.get("date_to"):
+        current_start=date.fromisoformat(filters["date_from"]);current_end=date.fromisoformat(filters["date_to"])
+        if current_end<current_start: raise HTTPException(status_code=422,detail="End date must be on or after start date")
+        span=(current_end-current_start).days+1;previous_end=current_start-timedelta(days=1);previous_start=previous_end-timedelta(days=span-1)
+        previous_filters={**filters,"date_from":previous_start.isoformat(),"date_to":previous_end.isoformat()}
+        previous=run_report(db,user,key,previous_filters,False)
+        previous_by_label={item["label"]:item["value"] for item in previous["metrics"]}
+        result["comparison"]={"current_period":{"from":current_start.isoformat(),"to":current_end.isoformat()},"previous_period":{"from":previous_start.isoformat(),"to":previous_end.isoformat()},"metrics":[{"label":item["label"],"current":item["value"],"previous":previous_by_label.get(item["label"],0),"change":round(number(item["value"])-number(previous_by_label.get(item["label"],0)),2),"change_percent":round((number(item["value"])-number(previous_by_label.get(item["label"],0)))/abs(number(previous_by_label.get(item["label"],0)))*100,2) if number(previous_by_label.get(item["label"],0)) else None} for item in metrics]}
+    return result
 
 
 @router.get("/catalog")
@@ -347,11 +376,16 @@ def catalog(user:User=Depends(require_role(ROLES))): return allowed_catalog(user
 def filter_options(user:User=Depends(require_role(ROLES)),db:Session=Depends(get_db)):
     clients=role_client_query(db,user).filter(Client.is_archived.is_(False)).order_by(Client.company_name).all()
     executives=db.query(User).join(User.role).filter(User.is_active.is_(True)).all()
-    return {"exhibitions":[{"id":x.id,"name":x.name} for x in db.query(Exhibition).order_by(Exhibition.name).all()],
+    available={"date_from","date_to","exhibition_id","sales_executive_id","client_id","industry","country","lead_source","payment_status"}
+    if user.role.name=="Design Team": available={"date_from","date_to","exhibition_id","client_id","industry","country"}
+    elif user.role.name=="Sales Executive": available.discard("payment_status")
+    elif user.role.name=="Finance Team": available.discard("lead_source")
+    clean_options=lambda values: sorted({str(value).strip() for value in values if value and str(value).strip()},key=str.casefold)
+    return {"available_filters":sorted(available),"exhibitions":[{"id":x.id,"name":x.name} for x in db.query(Exhibition).order_by(Exhibition.name).all()],
             "executives":[{"id":x.id,"name":x.name} for x in executives if x.role.name=="Sales Executive"],
             "clients":[{"id":x.id,"name":x.company_name} for x in clients],
-            "industries":sorted({x.industry for x in clients if x.industry}),"countries":sorted({x.country for x in clients if x.country}),
-            "lead_sources":sorted({x.source for x in role_lead_query(db,user).all() if x.source}),
+            "industries":clean_options(x.industry for x in clients),"countries":clean_options(x.country for x in clients),
+            "lead_sources":clean_options(x.source for x in role_lead_query(db,user).all()),
             "payment_statuses":["Pending","Partial","Paid","Failed","Refunded"]}
 
 
@@ -374,17 +408,19 @@ def export_report(format_name:str,payload:ReportRequest,user:User=Depends(requir
     result=run_report(db,user,payload.report_key,payload.filters);headers,rows=export_rows(result)
     history=ReportHistory(report_key=payload.report_key,report_title=result["title"],filters_json=json.dumps(payload.filters),snapshot_json=json.dumps(result,default=str),export_format=fmt.upper(),requested_by=user.id,row_count=len(rows))
     db.add(history);db.flush();history.report_code=f"RPT-{history.id:06d}";db.commit()
-    branding=["Globesctive Exhibition",result["title"],f"Generated: {datetime.now().isoformat(timespec='seconds')}",f"Generated by: {user.name}",""]
+    company,color,logo,logo_data=branding_details(db)
+    branding=[company]+[result["title"],f"Generated: {datetime.now().isoformat(timespec='seconds')}",f"Generated by: {user.name}",""]
     filename=f"{payload.report_key}-{datetime.now().strftime('%Y%m%d-%H%M')}.{fmt}"
     if fmt=="csv":
-        output=StringIO();writer=csv.writer(output);writer.writerow(["Globesctive Exhibition"]);writer.writerow(headers);writer.writerows(rows)
+        output=StringIO();writer=csv.writer(output);writer.writerow([company]);writer.writerow(headers);writer.writerows(rows)
         return StreamingResponse(BytesIO(output.getvalue().encode("utf-8-sig")),media_type="text/csv",headers={"Content-Disposition":f'attachment; filename="{filename}"'})
     if fmt=="xlsx":
-        return StreamingResponse(build_xlsx([["Globesctive Exhibition"],[result["title"]],headers]+rows),media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",headers={"Content-Disposition":f'attachment; filename="{filename}"'})
+        return StreamingResponse(build_xlsx([[company],[result["title"]],headers]+rows),media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",headers={"Content-Disposition":f'attachment; filename="{filename}"'})
     if fmt=="pdf":
         lines=branding+[" | ".join(str(x) for x in headers)]+[" | ".join(str(x) for x in row) for row in rows]
         return StreamingResponse(BytesIO(simple_pdf(lines)),media_type="application/pdf",headers={"Content-Disposition":f'attachment; filename="{filename}"'})
-    html=f"<html><body><h1>Globesctive Exhibition</h1><h2>{result['title']}</h2><p>Generated by {user.name}</p><table border='1'><tr>{''.join(f'<th>{x}</th>' for x in headers)}</tr>{''.join('<tr>'+''.join(f'<td>{x}</td>' for x in row)+'</tr>' for row in rows)}</table></body></html>"
+    logo_html=f'<img src="{logo_data}" alt="Company logo" style="max-height:70px">' if logo_data else ''
+    html=f"<html><body>{logo_html}<h1 style='color:{color}'>{company}</h1><h2>{result['title']}</h2><p>Generated by {user.name}</p><table border='1'><tr>{''.join(f'<th>{x}</th>' for x in headers)}</tr>{''.join('<tr>'+''.join(f'<td>{x}</td>' for x in row)+'</tr>' for row in rows)}</table></body></html>"
     return HTMLResponse(html,headers={"Content-Disposition":f'attachment; filename="{filename}"'},media_type="application/msword")
 
 
@@ -401,15 +437,16 @@ def download_history(history_id:int,user:User=Depends(require_role(ROLES)),db:Se
     item=db.query(ReportHistory).filter_by(id=history_id).first()
     if not item or (user.role.name not in MANAGERS and item.requested_by!=user.id): raise HTTPException(status_code=404,detail="Historical report not found")
     if not item.snapshot_json: raise HTTPException(status_code=410,detail="This legacy history entry has no permanent snapshot")
-    result=json.loads(item.snapshot_json);headers,rows=export_rows(result);fmt=item.export_format.lower();filename=f"{item.report_code}.{fmt.lower()}"
+    result=json.loads(item.snapshot_json);headers,rows=export_rows(result);fmt=item.export_format.lower();filename=f"{item.report_code}.{fmt.lower()}";company,color,logo,logo_data=branding_details(db)
     if fmt=="csv":
-        output=StringIO();writer=csv.writer(output);writer.writerow(["Globesctive Exhibition"]);writer.writerow(headers);writer.writerows(rows)
+        output=StringIO();writer=csv.writer(output);writer.writerow([company]);writer.writerow(headers);writer.writerows(rows)
         return StreamingResponse(BytesIO(output.getvalue().encode("utf-8-sig")),media_type="text/csv",headers={"Content-Disposition":f'attachment; filename="{filename}"'})
-    if fmt=="xlsx": return StreamingResponse(build_xlsx([["Globesctive Exhibition"],[item.report_title],headers]+rows),media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",headers={"Content-Disposition":f'attachment; filename="{filename}"'})
+    if fmt=="xlsx": return StreamingResponse(build_xlsx([[company],[item.report_title],headers]+rows),media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",headers={"Content-Disposition":f'attachment; filename="{filename}"'})
     if fmt=="pdf":
-        lines=["Globesctive Exhibition",item.report_title,""]+[" | ".join(headers)]+[" | ".join(str(x) for x in row) for row in rows]
+        lines=[company,item.report_title,""]+[" | ".join(headers)]+[" | ".join(str(x) for x in row) for row in rows]
         return StreamingResponse(BytesIO(simple_pdf(lines)),media_type="application/pdf",headers={"Content-Disposition":f'attachment; filename="{filename}"'})
-    html=f"<html><body><h1>Globesctive Exhibition</h1><h2>{item.report_title}</h2><table border='1'><tr>{''.join(f'<th>{x}</th>' for x in headers)}</tr>{''.join('<tr>'+''.join(f'<td>{x}</td>' for x in row)+'</tr>' for row in rows)}</table></body></html>"
+    logo_html=f'<img src="{logo_data}" alt="Company logo" style="max-height:70px">' if logo_data else ''
+    html=f"<html><body>{logo_html}<h1 style='color:{color}'>{company}</h1><h2>{item.report_title}</h2><table border='1'><tr>{''.join(f'<th>{x}</th>' for x in headers)}</tr>{''.join('<tr>'+''.join(f'<td>{x}</td>' for x in row)+'</tr>' for row in rows)}</table></body></html>"
     return HTMLResponse(html,headers={"Content-Disposition":f'attachment; filename="{filename}"'},media_type="application/msword")
 
 
@@ -479,15 +516,17 @@ def process_scheduled_reports(db):
             user=db.query(User).filter_by(id=item.created_by).first()
             if not user: raise RuntimeError("Schedule owner no longer exists")
             result=run_report(db,user,item.report_key,json.loads(item.filters_json or "{}"));headers,rows=export_rows(result)
-            lines=["Globesctive Exhibition",result["title"],f"Generated: {now.isoformat(timespec='seconds')}",""]
+            company,color,logo,logo_data=branding_details(db)
+            lines=[company,result["title"],f"Generated: {now.isoformat(timespec='seconds')}",""]
             lines+=[" | ".join(headers)]+[" | ".join(str(x) for x in row) for row in rows]
             fmt=item.export_format.upper()
-            if fmt=="XLSX": attachment=build_xlsx([["Globesctive Exhibition"],[result["title"]],headers]+rows).getvalue();mime=("application","vnd.openxmlformats-officedocument.spreadsheetml.sheet");extension="xlsx"
+            if fmt=="XLSX": attachment=build_xlsx([[company],[result["title"]],headers]+rows).getvalue();mime=("application","vnd.openxmlformats-officedocument.spreadsheetml.sheet");extension="xlsx"
             elif fmt=="CSV":
-                output=StringIO();writer=csv.writer(output);writer.writerow(["Globesctive Exhibition"]);writer.writerow(headers);writer.writerows(rows)
+                output=StringIO();writer=csv.writer(output);writer.writerow([company]);writer.writerow(headers);writer.writerows(rows)
                 attachment=output.getvalue().encode("utf-8-sig");mime=("text","csv");extension="csv"
             elif fmt=="DOC":
-                attachment=("<html><body><h1>Globesctive Exhibition</h1><h2>"+result["title"]+"</h2><table border='1'><tr>"+"".join(f"<th>{x}</th>" for x in headers)+"</tr>"+"".join("<tr>"+"".join(f"<td>{x}</td>" for x in row)+"</tr>" for row in rows)+"</table></body></html>").encode();mime=("application","msword");extension="doc"
+                logo_html=f'<img src="{logo_data}" alt="Company logo" style="max-height:70px">' if logo_data else ''
+                attachment=(f"<html><body>{logo_html}<h1 style='color:{color}'>"+company+"</h1><h2>"+result["title"]+"</h2><table border='1'><tr>"+"".join(f"<th>{x}</th>" for x in headers)+"</tr>"+"".join("<tr>"+"".join(f"<td>{x}</td>" for x in row)+"</tr>" for row in rows)+"</table></body></html>").encode();mime=("application","msword");extension="doc"
             else: attachment=simple_pdf(lines);mime=("application","pdf");extension="pdf"
             host=os.getenv("SMTP_HOST");sender=os.getenv("SMTP_FROM_EMAIL") or os.getenv("SMTP_USERNAME")
             if not host or not sender: raise RuntimeError("SMTP is not configured")

@@ -75,6 +75,8 @@ class Client(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     client_code = Column(String(30), unique=True, nullable=True, index=True)
+    client_type = Column(String(30), nullable=False, default="Design Client", index=True)
+    workflow_stage = Column(String(50), nullable=False, default="Active", index=True)
     company_name = Column(String(150), nullable=False, index=True)
     company_logo = Column(String(255), nullable=True)
     gst_vat_number = Column(String(60), nullable=True)
@@ -157,6 +159,7 @@ class ClientQuotation(Base):
     client_id = Column(Integer, ForeignKey("clients.id"), nullable=False, index=True)
     exhibition_id = Column(Integer, ForeignKey("exhibitions.id"), nullable=True, index=True)
     booth_id = Column(Integer, ForeignKey("booths.id"), nullable=True, index=True)
+    design_request_id = Column(Integer, ForeignKey("design_requests.id"), nullable=True, index=True)
     sales_executive_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
     quotation_number = Column(String(60), nullable=False, unique=True, index=True)
     amount = Column(Numeric(12, 2), nullable=False, default=0)
@@ -170,6 +173,9 @@ class ClientQuotation(Base):
     gst_amount = Column(Numeric(12, 2), nullable=False, default=0)
     discount = Column(Numeric(12, 2), nullable=False, default=0)
     notes = Column(Text, nullable=True)
+    booth_details = Column(Text, nullable=True)
+    manpower_details = Column(Text, nullable=True)
+    transportation_details = Column(Text, nullable=True)
     revision_number = Column(Integer, nullable=False, default=1)
     approved_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     approved_at = Column(DateTime, nullable=True)
@@ -178,6 +184,18 @@ class ClientQuotation(Base):
     rejected_at = Column(DateTime, nullable=True)
     converted_at = Column(DateTime, nullable=True)
     issued_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+
+class QuotationAttachment(Base):
+    __tablename__ = "quotation_attachments"
+    id = Column(Integer, primary_key=True, index=True)
+    quotation_id = Column(Integer, ForeignKey("client_quotations.id"), nullable=False, index=True)
+    original_name = Column(String(255), nullable=False)
+    stored_name = Column(String(255), nullable=False, unique=True)
+    content_type = Column(String(120), nullable=False)
+    size_bytes = Column(Integer, nullable=False)
+    uploaded_by = Column(Integer, ForeignKey("users.id"), nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
 
 
 class QuotationLineItem(Base):
@@ -237,6 +255,19 @@ class QuotationResponseToken(Base):
     expires_at = Column(DateTime, nullable=False, index=True)
     used_at = Column(DateTime, nullable=True)
     decision = Column(String(20), nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+
+class DesignReviewToken(Base):
+    __tablename__ = "design_review_tokens"
+    id = Column(Integer, primary_key=True, index=True)
+    design_request_id = Column(Integer, ForeignKey("design_requests.id"), nullable=False, index=True)
+    design_version_id = Column(Integer, ForeignKey("design_versions.id"), nullable=False, index=True)
+    token_hash = Column(String(64), nullable=False, unique=True, index=True)
+    recipient = Column(String(120), nullable=False)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    used_at = Column(DateTime, nullable=True)
+    decision = Column(String(30), nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
 
 
@@ -918,9 +949,10 @@ class DesignRequest(Base):
     id = Column(Integer, primary_key=True, index=True)
     request_code = Column(String(40), unique=True, nullable=True, index=True)
     client_id = Column(Integer, ForeignKey("clients.id"), nullable=False, index=True)
-    exhibition_id = Column(Integer, ForeignKey("exhibitions.id"), nullable=False, index=True)
-    booth_id = Column(Integer, ForeignKey("booths.id"), nullable=False, index=True)
-    booking_id = Column(Integer, ForeignKey("booth_bookings.id"), nullable=False, unique=True, index=True)
+    lead_id = Column(Integer, ForeignKey("leads.id"), nullable=True, unique=True, index=True)
+    exhibition_id = Column(Integer, ForeignKey("exhibitions.id"), nullable=True, index=True)
+    booth_id = Column(Integer, ForeignKey("booths.id"), nullable=True, index=True)
+    booking_id = Column(Integer, ForeignKey("booth_bookings.id"), nullable=True, unique=True, index=True)
     sales_executive_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     assigned_designer_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
     status = Column(String(40), nullable=False, default="New Request", index=True)
@@ -953,6 +985,7 @@ class DesignRequest(Base):
     created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False, index=True)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow, nullable=False)
     client = relationship("Client")
+    lead = relationship("Lead")
     exhibition = relationship("Exhibition")
     booth = relationship("Booth")
     booking = relationship("BoothBooking")
@@ -982,6 +1015,9 @@ class DesignVersion(Base):
     version_number = Column(Integer, nullable=False)
     label = Column(String(100), nullable=False)
     document_id = Column(Integer, ForeignKey("business_documents.id"), nullable=False, unique=True)
+    # First document remains in document_id for existing records; any other
+    # files belonging to this same revision are stored as document ids here.
+    extra_document_ids = Column(Text, nullable=True)
     status = Column(String(30), nullable=False, default="Draft", index=True)
     is_final = Column(Boolean, nullable=False, default=False)
     is_locked = Column(Boolean, nullable=False, default=False)

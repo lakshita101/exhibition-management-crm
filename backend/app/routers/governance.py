@@ -6,13 +6,14 @@ import shutil
 import base64
 import sqlite3
 import csv
+import re
 from io import StringIO
 from decimal import Decimal
 from typing import Literal
 from cryptography.fernet import Fernet
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, or_
@@ -20,7 +21,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.audit import record_audit
 from app.database import DATABASE_URL, SessionLocal, engine, get_db
-from app.dependencies import get_current_user, require_permission
+from app.dependencies import get_current_user, require_permission, require_role
 from app.models import (
     BackupRecord, Booth, BoothBooking, Client, ClientQuotation, DesignRequest, DesignTask, Exhibition, Invoice, InvoicePayment, Lead, LookupValue,
     Permission, Role, RolePermission, SalesTarget, SalesTask, SystemAuditEvent,
@@ -55,7 +56,7 @@ class SettingValue(BaseModel):
 
 class LookupPayload(BaseModel):
     category: str
-    code: str = Field(min_length=1, max_length=80)
+    code: str | None = Field(default=None, max_length=80)
     label: str = Field(min_length=1, max_length=120)
     sort_order: int = 0
     is_active: bool = True
@@ -126,12 +127,15 @@ def update_role_access(role_id: int, payload: PermissionUpdate, request: Request
 
 @router.get("/admin/audit", dependencies=[Depends(require_permission("audit.read"))])
 def audit_events(
-    user_id: int | None = None, module: str | None = None,
+    user_id: int | None = None, user: str | None = None, module: str | None = None,
     date_from: datetime.date | None = None, date_to: datetime.date | None = None,
     limit: int = Query(100, ge=1, le=1000), db: Session = Depends(get_db),
 ):
     query = db.query(SystemAuditEvent)
     if user_id: query = query.filter(SystemAuditEvent.user_id == user_id)
+    if user:
+        term = f"%{user.strip().lower()}%"
+        query = query.outerjoin(User, SystemAuditEvent.user_id == User.id).filter(or_(func.lower(SystemAuditEvent.user_email).like(term), func.lower(User.name).like(term)))
     if module: query = query.filter(func.lower(SystemAuditEvent.module) == module.lower())
     if date_from: query = query.filter(SystemAuditEvent.occurred_at >= datetime.datetime.combine(date_from, datetime.time.min))
     if date_to: query = query.filter(SystemAuditEvent.occurred_at < datetime.datetime.combine(date_to + datetime.timedelta(days=1), datetime.time.min))
@@ -149,11 +153,17 @@ def immutable_audit(event_id: int):
     raise HTTPException(405, "Audit logs are immutable and retained for seven years")
 
 
-@router.get("/admin/audit-export", dependencies=[Depends(require_permission("audit.export"))])
-def export_audit(db: Session = Depends(get_db)):
+@router.get("/admin/audit-export", dependencies=[Depends(require_role(["Administrator"]))])
+def export_audit(user: str | None = None, module: str | None = None, date_from: datetime.date | None = None, date_to: datetime.date | None = None, db: Session = Depends(get_db)):
     stream = StringIO(); writer = csv.writer(stream)
     writer.writerow(["Log ID", "User", "Timestamp", "IP Address", "Device", "Module", "Action", "Old Value", "New Value", "Status"])
-    for x in db.query(SystemAuditEvent).order_by(SystemAuditEvent.occurred_at.desc()).all():
+    query=db.query(SystemAuditEvent)
+    if user:
+        term=f"%{user.strip().lower()}%";query=query.outerjoin(User,SystemAuditEvent.user_id==User.id).filter(or_(func.lower(SystemAuditEvent.user_email).like(term),func.lower(User.name).like(term)))
+    if module: query=query.filter(func.lower(SystemAuditEvent.module)==module.lower())
+    if date_from: query=query.filter(SystemAuditEvent.occurred_at>=datetime.datetime.combine(date_from,datetime.time.min))
+    if date_to: query=query.filter(SystemAuditEvent.occurred_at<datetime.datetime.combine(date_to+datetime.timedelta(days=1),datetime.time.min))
+    for x in query.order_by(SystemAuditEvent.occurred_at.desc()).all():
         writer.writerow([x.log_code, x.user_email, x.occurred_at.isoformat(), x.ip_address, x.device, x.module, x.action, x.old_value, x.new_value, x.status])
     return StreamingResponse(iter([stream.getvalue()]), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=audit-trail.csv"})
 
@@ -167,14 +177,54 @@ def masked_setting(item: SystemSetting):
     return {"key": item.key, "category": item.category, "value": value, "is_sensitive": item.is_sensitive, "updated_at": item.updated_at}
 
 
-@router.get("/admin/settings", dependencies=[Depends(require_permission("settings.read"))])
+def setting_value(db: Session, key: str, default=None):
+    item = db.query(SystemSetting).filter(SystemSetting.key == key, SystemSetting.is_sensitive.is_(False)).first()
+    if not item or item.value_json is None: return default
+    try: return json.loads(item.value_json)
+    except (json.JSONDecodeError, TypeError): return item.value_json
+
+
+@router.get("/public/branding")
+def public_branding(db: Session = Depends(get_db)):
+    return response({"company_name": setting_value(db, "company.name", "Globesctive CRM"),
+                     "primary_color": setting_value(db, "branding.primary_color", "#2563eb"),
+                     "logo_url": setting_value(db, "branding.logo_url", None),
+                     "enabled_modules": setting_value(db, "modules.enabled", [])})
+
+
+BRANDING_DIR = Path(__file__).resolve().parents[2] / "branding_uploads"
+
+
+@router.post("/admin/branding/logo", dependencies=[Depends(require_role(["Administrator"]))])
+async def upload_branding_logo(request: Request, logo: UploadFile = File(...), current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    allowed = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/svg+xml": ".svg"}
+    if logo.content_type not in allowed: raise HTTPException(415, "Upload a PNG, JPG, WebP or SVG logo")
+    content = await logo.read()
+    if len(content) > 5 * 1024 * 1024: raise HTTPException(413, "Company logo must be 5 MB or smaller")
+    BRANDING_DIR.mkdir(parents=True, exist_ok=True)
+    for old in BRANDING_DIR.glob("company-logo.*"): old.unlink(missing_ok=True)
+    target = BRANDING_DIR / f"company-logo{allowed[logo.content_type]}"; target.write_bytes(content)
+    value = f"/branding-files/{target.name}"
+    item = db.query(SystemSetting).filter(SystemSetting.key == "branding.logo_url").first()
+    if not item: item = SystemSetting(key="branding.logo_url", category="Logo"); db.add(item)
+    old = setting_value(db, "branding.logo_url")
+    item.value_json = json.dumps(value); item.is_sensitive = False; item.updated_by = current_user.id
+    record_audit(db, module="Settings", action="Company logo updated", user=current_user, request=request, old_value=old, new_value=value)
+    db.commit(); return response({"logo_url": value}, "Company logo updated")
+
+
+@router.get("/admin/settings", dependencies=[Depends(require_role(["Administrator"]))])
 def settings(db: Session = Depends(get_db)):
     return response([masked_setting(x) for x in db.query(SystemSetting).order_by(SystemSetting.category, SystemSetting.key).all()])
 
 
-@router.put("/admin/settings/{key}", dependencies=[Depends(require_permission("settings.update"))])
+@router.put("/admin/settings/{key}", dependencies=[Depends(require_role(["Administrator"]))])
 def set_setting(key: str, payload: SettingValue, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    critical = key.startswith(("security.", "backup.", "payment.", "tax."))
+    critical = key.startswith(("security.", "backup.", "payment.", "tax.", "modules.", "email.", "whatsapp.", "branding."))
+    if key == "audit.retention_years" and int(payload.value or 0) < 7:
+        raise HTTPException(422, "Audit logs must be retained for at least seven years")
+    if key == "company.name" and db.query(SystemSetting).filter(SystemSetting.key == key).first():
+        raise HTTPException(409, "Company name is locked after initial setup")
     if critical and payload.confirmation != "CONFIRM":
         raise HTTPException(422, "Type CONFIRM to change this critical setting")
     if critical:
@@ -198,24 +248,25 @@ def set_setting(key: str, payload: SettingValue, request: Request, current_user:
     return response(masked_setting(item), "Setting saved")
 
 
-@router.get("/admin/lookups", dependencies=[Depends(require_permission("settings.read"))])
+@router.get("/admin/lookups", dependencies=[Depends(require_role(["Administrator"]))])
 def lookups(category: str | None = None, db: Session = Depends(get_db)):
     query = db.query(LookupValue)
     if category: query = query.filter(LookupValue.category == category)
     return response([{"id": x.id, "category": x.category, "code": x.code, "label": x.label, "sort_order": x.sort_order, "is_active": x.is_active} for x in query.order_by(LookupValue.category, LookupValue.sort_order, LookupValue.label).all()])
 
 
-@router.post("/admin/lookups", dependencies=[Depends(require_permission("settings.create"))])
+@router.post("/admin/lookups", dependencies=[Depends(require_role(["Administrator"]))])
 def create_lookup(payload: LookupPayload, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    if db.query(LookupValue).filter_by(category=payload.category, code=payload.code).first():
-        raise HTTPException(409, "This lookup code already exists in the category")
-    item = LookupValue(**payload.model_dump()); db.add(item)
-    record_audit(db, module="Settings", action="Lookup created", user=current_user, request=request, new_value=payload.model_dump())
+    base = re.sub(r"[^a-z0-9]+", "-", (payload.code or payload.label).strip().lower()).strip("-") or "value"
+    code = base; suffix = 2
+    while db.query(LookupValue).filter_by(category=payload.category, code=code).first(): code=f"{base}-{suffix}"; suffix+=1
+    item = LookupValue(category=payload.category, code=code, label=payload.label, sort_order=payload.sort_order, is_active=payload.is_active); db.add(item)
+    record_audit(db, module="Settings", action="Lookup created", user=current_user, request=request, new_value={**payload.model_dump(), "code": code})
     db.commit(); db.refresh(item)
     return response({"id": item.id}, "Lookup created")
 
 
-@router.delete("/admin/lookups/{lookup_id}", dependencies=[Depends(require_permission("settings.delete"))])
+@router.delete("/admin/lookups/{lookup_id}", dependencies=[Depends(require_role(["Administrator"]))])
 def delete_lookup(lookup_id: int, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     item = db.query(LookupValue).filter_by(id=lookup_id).first()
     if not item: raise HTTPException(404, "Lookup not found")
@@ -224,14 +275,14 @@ def delete_lookup(lookup_id: int, request: Request, current_user: User = Depends
     db.commit(); return response(message="Lookup deleted")
 
 
-@router.get("/admin/templates", dependencies=[Depends(require_permission("settings.read"))])
+@router.get("/admin/templates", dependencies=[Depends(require_role(["Administrator"]))])
 def templates(template_type: str | None = None, db: Session = Depends(get_db)):
     query = db.query(SystemTemplate)
     if template_type: query = query.filter(SystemTemplate.template_type == template_type)
     return response([{"id": x.id, "type": x.template_type, "name": x.name, "subject": x.subject, "body": x.body, "version": x.version, "is_active": x.is_active, "updated_at": x.updated_at} for x in query.order_by(SystemTemplate.template_type, SystemTemplate.name).all()])
 
 
-@router.post("/admin/templates", dependencies=[Depends(require_permission("settings.create"))])
+@router.post("/admin/templates", dependencies=[Depends(require_role(["Administrator"]))])
 def create_template(payload: TemplatePayload, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     if db.query(SystemTemplate).filter_by(template_type=payload.template_type, name=payload.name).first(): raise HTTPException(409, "Template name already exists for this type")
     item = SystemTemplate(**payload.model_dump(), updated_by=current_user.id); db.add(item)
@@ -239,7 +290,7 @@ def create_template(payload: TemplatePayload, request: Request, current_user: Us
     db.commit(); db.refresh(item); return response({"id": item.id}, "Template created")
 
 
-@router.put("/admin/templates/{template_id}", dependencies=[Depends(require_permission("settings.update"))])
+@router.put("/admin/templates/{template_id}", dependencies=[Depends(require_role(["Administrator"]))])
 def update_template(template_id: int, payload: TemplatePayload, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     item = db.query(SystemTemplate).filter_by(id=template_id).first()
     if not item: raise HTTPException(404, "Template not found")
@@ -268,8 +319,22 @@ def _backup_database(db: Session, record: BackupRecord) -> None:
 
 def process_automatic_backups(db: Session) -> None:
     now = datetime.datetime.utcnow()
-    schedules = (("Daily Incremental", datetime.timedelta(days=1)), ("Weekly Full", datetime.timedelta(days=7)), ("Monthly Archive", datetime.timedelta(days=30)))
-    for backup_type, interval in schedules:
+    schedules = (("Daily Incremental", "daily", datetime.timedelta(days=1)), ("Weekly Full", "weekly", datetime.timedelta(days=7)), ("Monthly Archive", "monthly", datetime.timedelta(days=30)))
+    enabled = {"daily", "weekly", "monthly"}
+    configured = db.query(SystemSetting).filter(SystemSetting.key == "backup.schedule").first()
+    if configured and configured.value_json and not configured.is_sensitive:
+        try:
+            value = json.loads(configured.value_json)
+            if isinstance(value, dict):
+                enabled = {name for name in enabled if value.get(name, True)}
+            elif isinstance(value, str):
+                lowered = value.strip().lower()
+                if lowered in {"disabled", "off", "none"}: enabled = set()
+                elif lowered not in {"default", "automatic", ""}: enabled = {name for name in enabled if name in lowered}
+        except (json.JSONDecodeError, TypeError):
+            pass
+    for backup_type, schedule_name, interval in schedules:
+        if schedule_name not in enabled: continue
         last = db.query(BackupRecord).filter(BackupRecord.backup_type == backup_type, BackupRecord.status == "Completed").order_by(BackupRecord.completed_at.desc()).first()
         if last and last.completed_at and now - last.completed_at < interval: continue
         record = BackupRecord(backup_type=backup_type, status="Running")
@@ -280,12 +345,12 @@ def process_automatic_backups(db: Session) -> None:
     db.commit()
 
 
-@router.get("/admin/backups", dependencies=[Depends(require_permission("backups.read"))])
+@router.get("/admin/backups", dependencies=[Depends(require_role(["Administrator"]))])
 def backups(db: Session = Depends(get_db)):
-    return response([{"id": x.id, "code": x.backup_code, "type": x.backup_type, "status": x.status, "file_name": x.file_name, "size_bytes": x.size_bytes, "created_at": x.created_at, "completed_at": x.completed_at, "error": x.error} for x in db.query(BackupRecord).order_by(BackupRecord.created_at.desc()).all()])
+    return response([{"id": x.id, "code": x.backup_code, "type": x.backup_type, "status": x.status, "file_name": x.file_name, "location": str(BACKUP_DIR / x.file_name) if x.file_name else None, "size_bytes": x.size_bytes, "checksum": x.checksum, "verified": bool(x.checksum and x.status == "Completed"), "created_at": x.created_at, "completed_at": x.completed_at, "error": x.error} for x in db.query(BackupRecord).order_by(BackupRecord.created_at.desc()).all()])
 
 
-@router.post("/admin/backups", dependencies=[Depends(require_permission("backups.create"))])
+@router.post("/admin/backups", dependencies=[Depends(require_role(["Administrator"]))])
 def create_backup(request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     record = BackupRecord(backup_type="Manual", status="Running", created_by=current_user.id)
     db.add(record); db.flush(); record.backup_code = f"BKP-{record.id:07d}"
@@ -293,13 +358,13 @@ def create_backup(request: Request, current_user: User = Depends(get_current_use
         _backup_database(db, record)
         record_audit(db, module="Backups", action="Backup created", user=current_user, request=request, new_value={"code": record.backup_code, "checksum": record.checksum})
         db.commit()
-        return response({"code": record.backup_code, "file_name": record.file_name}, "Backup completed")
+        return response({"code": record.backup_code, "type": record.backup_type, "file_name": record.file_name, "location": str(BACKUP_DIR / record.file_name), "size_bytes": record.size_bytes, "checksum": record.checksum, "verified": True, "contents": "CRM database, configuration, audit records and transactional data"}, "Backup completed")
     except Exception as exc:
         record.status = "Failed"; record.error = str(exc); record.completed_at = datetime.datetime.utcnow(); db.commit()
         raise HTTPException(501, str(exc))
 
 
-@router.post("/admin/backups/{backup_id}/restore", dependencies=[Depends(require_permission("backups.update"))])
+@router.post("/admin/backups/{backup_id}/restore", dependencies=[Depends(require_role(["Administrator"]))])
 def restore_backup(backup_id: int, payload: ConfirmationPayload, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     if payload.confirmation != "RESTORE": raise HTTPException(422, "Type RESTORE to confirm database restoration")
     if not DATABASE_URL.startswith("sqlite"): raise HTTPException(501, "Use the configured PostgreSQL restore process for this deployment")
@@ -322,7 +387,7 @@ def restore_backup(backup_id: int, payload: ConfirmationPayload, request: Reques
     return response({"restored": record.backup_code, "safety_backup": safety.backup_code}, "Backup restored. Restart backend workers before continuing.")
 
 
-@router.get("/admin/system-health", dependencies=[Depends(require_permission("settings.read"))])
+@router.get("/admin/system-health", dependencies=[Depends(require_role(["Administrator"]))])
 def system_health(db: Session = Depends(get_db)):
     database_ok = True
     try: db.execute(func.current_timestamp().select())
@@ -447,7 +512,7 @@ def kpis(
     all_groups = {
         "period": {"from": start, "to": end, "refreshed_at": datetime.datetime.utcnow(), "refresh_seconds": 300},
         "sales": {"total_revenue": revenue, "period_sales": total_sales, "average_deal_value": revenue / total_sales if total_sales else 0, "sales_conversion_rate": round(converted / len(lead_rows) * 100, 2) if lead_rows else 0, "target_achievement": round(revenue / target * 100, 2) if target else None, "sales_growth": round((revenue - prior_revenue) / prior_revenue * 100, 2) if prior_revenue else None},
-        "leads": {"total": len(lead_rows), "qualified": sum(x.status in {"Proposal Sent", "Negotiation", "Won", "Converted"} for x in lead_rows), "lost": lost, "converted": converted, "average_response_time_hours": None, "average_conversion_time_days": None},
+        "leads": {"total": len(lead_rows), "qualified": sum(x.status in {"Design Request", "Design Approved", "Negotiation", "Won", "Converted"} for x in lead_rows), "lost": lost, "converted": converted, "average_response_time_hours": None, "average_conversion_time_days": None},
         "customers": {"total": len(client_rows), "active": sum(x.status == "Active" for x in client_rows), "repeat": sum(bool(x.is_repeat_customer) for x in client_rows), "retention_rate": round(sum(x.status == "Active" for x in client_rows) / len(client_rows) * 100, 2) if client_rows else 0, "satisfaction_score": None},
         "exhibitions": {"total": len(exhibitions), "active": sum(x.status == "Ongoing" for x in exhibitions), "upcoming": sum(x.status == "Upcoming" for x in exhibitions), "total_booths": len(booth_rows), "occupancy_rate": round(sum(x.booking_status in occupied_states for x in booth_rows) / len(booth_rows) * 100, 2) if booth_rows else 0, "booth_revenue": sum(float(x.final_price or 0) for x in booth_rows if x.booking_status in occupied_states)},
         "finance": {"outstanding_payments": outstanding, "payments_received": sum(float(x.amount or 0) for x in payments), "overdue_payments": overdue, "gst_collected": gst, "profit_margin": None},

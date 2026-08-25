@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Activity, BarChart3, ClipboardCheck, FolderLock, LogOut, MessagesSquare, ReceiptText, UserRound } from 'lucide-react';
+import { Activity, BarChart3, ClipboardCheck, FolderLock, MessagesSquare, ReceiptText, UserRound } from 'lucide-react';
 import CommunicationManagement from './CommunicationManagement';
 import DocumentManagement from './DocumentManagement';
 import InvoiceManagement from './InvoiceManagement';
@@ -8,6 +8,7 @@ import ManagerProfile from './ManagerProfile';
 import WorkspaceHeaderActions from './WorkspaceHeaderActions';
 import ReportsAnalytics from './ReportsAnalytics';
 import TaskCalendar from './TaskCalendar';
+import BrandMark from './BrandMark';
 
 const copy = {
   kpis: ['BUSINESS INTELLIGENCE', 'Business KPIs'],
@@ -26,7 +27,7 @@ export default function FinanceDashboard({ user, onLogout, onUserUpdated }) {
 
   return <div className="crm-dashboard-shell" style={styles.page}>
     <aside className="crm-role-sidebar" style={styles.sidebar}>
-      <div style={styles.brand}><BarChart3 size={24} /> Globesctive CRM</div>
+      <div style={styles.brand}><BrandMark size={24}/></div>
       {nav('kpis', <Activity size={18} />, 'Business KPIs')}
       {nav('invoices', <ReceiptText size={18} />, 'Invoices')}
       {nav('tasks', <ClipboardCheck size={18} />, 'Tasks & calendar')}
@@ -35,7 +36,6 @@ export default function FinanceDashboard({ user, onLogout, onUserUpdated }) {
       {nav('reports', <BarChart3 size={18} />, 'Reports & analytics')}
       {nav('profile', <UserRound size={18} />, 'My profile')}
       <div className="crm-sidebar-identity" style={styles.identity}><strong>{user.name}</strong><span>Finance Team</span></div>
-      <button onClick={onLogout} style={styles.logout}><LogOut size={18} /> Sign out</button>
     </aside>
     <main className="crm-role-main" style={styles.main}>
       <header className="crm-role-header" style={styles.header}><div><p style={styles.eyebrow}>{copy[view][0]}</p><h1 style={styles.title}>{copy[view][1]}</h1></div><WorkspaceHeaderActions user={user} onProfile={() => setView('profile')} onSettings={() => setView('profile')} onLogout={onLogout} /></header>

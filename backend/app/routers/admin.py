@@ -10,6 +10,7 @@ from app.models import Lead, Role, User
 from app.schemas import AdminPasswordReset, AdminUserCreate, AdminUserUpdate, AccountStatusUpdate, LeadSummaryResponse, RoleResponse, UserResponse
 from app.utils import hash_password
 from app.audit import record_audit
+from app.settings_service import validate_password
 
 router = APIRouter(prefix="/api/admin", tags=["Administration"])
 ROLES_BY_DEPARTMENT = {
@@ -104,6 +105,8 @@ def list_users(db: Session = Depends(get_db)):
 @router.post("/users", response_model=UserResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["Administrator"]))])
 def create_user(payload: AdminUserCreate, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     try:
+        try: validate_password(db, payload.password)
+        except ValueError as exc: raise HTTPException(422, str(exc)) from exc
         if db.query(User).filter(User.email == payload.email).first():
             raise HTTPException(status_code=409, detail="A user with this email already exists")
         validate_department_role(payload.department, payload.role)
@@ -156,6 +159,8 @@ def set_account_status(user_id: int, payload: AccountStatusUpdate, request: Requ
 @router.post("/users/{user_id}/reset-password", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_role(["Administrator"]))])
 def admin_reset_password(user_id: int, payload: AdminPasswordReset, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     user = get_user(db, user_id)
+    try: validate_password(db, payload.new_password)
+    except ValueError as exc: raise HTTPException(422, str(exc)) from exc
     user.password_hash = hash_password(payload.new_password)
     user.failed_login_attempts = 0
     user.locked_until = None

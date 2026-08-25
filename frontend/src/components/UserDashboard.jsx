@@ -5,6 +5,7 @@ import InvoiceManagement from './InvoiceManagement';
 import NotificationCenter from './NotificationCenter';
 import ReportsAnalytics from './ReportsAnalytics';
 import KpiDashboard from './KpiDashboard';
+import BrandMark from './BrandMark';
 
 const departments = ['', 'Management', 'Sales', 'Finance', 'Design'];
 
@@ -91,7 +92,7 @@ export default function UserDashboard({ user, onLogout, onUserUpdated }) {
   return (
     <main style={styles.page}>
       <header style={styles.header}>
-        <div style={styles.brand}><BarChart3 size={24} /> Globesctive CRM</div>
+        <div style={styles.brand}><BrandMark size={24} /></div>
         <div style={styles.headerActions}>
           <NotificationCenter />
           <button onClick={() => { setShowKpis((value) => !value); setShowReports(false); setShowProfile(false); }} style={styles.profileButton}><BarChart3 size={18} /> KPIs</button>

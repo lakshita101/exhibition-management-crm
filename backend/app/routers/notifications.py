@@ -12,6 +12,7 @@ from app.database import get_db
 from app.dependencies import get_current_user
 from app.models import (Exhibition, Invoice, Notification, NotificationDeliveryAttempt,
                         NotificationPreference, SalesTask, User)
+from app.settings_service import get_plain_setting
 
 router = APIRouter(prefix="/api/notifications", tags=["Notification Center"])
 TYPES = ["New Lead Assigned", "Task Reminder", "Meeting Reminder", "Payment Due", "Approval Required", "Quotation Approved",
@@ -62,12 +63,16 @@ def create_notification(db, recipient_id, notification_type, title, message, rel
         existing = db.query(Notification).filter_by(idempotency_key=idempotency_key).first()
         if existing: return existing
     pref = preference(db, recipient_id)
+    rules=get_plain_setting(db,"notifications.rules",{}) or {}
+    event_keys={"Task Reminder":"task_reminders","Meeting Reminder":"task_reminders","Payment Due":"payment_due","Booking Confirmed":"booking_confirmed"}
+    if event_keys.get(notification_type) and rules.get(event_keys[notification_type],True) is False:return None
+    if rules.get("in_app",True) is False and notification_type!="Approval Required":return None
     if not enabled(pref, notification_type): return None
     row = Notification(notification_type=notification_type, title=title, message=message, recipient_id=recipient_id,
                        related_module=related_module, related_record_id=related_record_id, action_url=action_url,
                        idempotency_key=idempotency_key)
     db.add(row); db.flush(); row.notification_code = f"NOTIF-{row.id:06d}"
-    if deliver_email and pref.email_enabled:
+    if deliver_email and pref.email_enabled and rules.get("email",True):
         db.add(NotificationDeliveryAttempt(notification_id=row.id, channel="Email", status="Pending"))
     return row
 

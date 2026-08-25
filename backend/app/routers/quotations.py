@@ -3,27 +3,34 @@ import hashlib
 import os
 import secrets
 import smtplib
+import uuid
 from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 from email.message import EmailMessage
 from io import BytesIO
+from pathlib import Path
 
-from fastapi import APIRouter, Depends, Form, HTTPException, status
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel, EmailStr, Field, model_validator
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import require_role
-from app.models import (Booth, BoothAuditLog, BoothBooking, Client, ClientQuotation, Exhibition, Invoice,
+from app.models import (Booth, BoothAuditLog, BoothBooking, Client, ClientQuotation, DesignRequest, Exhibition, Invoice, Lead,
                         InvoiceLineItem, QuotationDeliveryLog, QuotationLineItem, QuotationRevision,
-                        QuotationResponseToken, QuotationStatusHistory, User)
+                        QuotationAttachment, QuotationResponseToken, QuotationStatusHistory, User)
 from app.routers.notifications import create_notification, notify_managers
 
 router = APIRouter(prefix="/api/quotations", tags=["Quotation Management"])
 public_router = APIRouter(prefix="/api/quotation-response", tags=["Quotation Client Response"])
 ROLES = ["Sales Executive", "Sales Manager", "Administrator"]
-SERVICES = ["Booth Rental", "Fabrication", "Graphics", "Furniture", "Lighting", "Electricity", "Internet", "Cleaning", "Security", "Logistics", "Additional Services"]
+SERVICES = ["Booth Rental", "Fabrication", "Graphics + Logo", "Manpower", "Transportation", "Booth Pictures / Design", "Furniture", "Lighting", "Electricity", "Internet", "Cleaning", "Security", "Logistics", "Additional Services", "Others"]
+DESIGN_SERVICES = ["Booth Rental", "Booth Pictures / Design", "Graphics + Logo", "TV / LED", "Counters", "Display Units", "Reception Desk", "Meeting Rooms", "Storage", "Lighting", "Furniture", "Special Structures", "Fabrication", "Electricity", "Internet", "Cleaning", "Security", "Logistics", "Additional Services", "Others"]
+ALL_SERVICES = set(SERVICES) | set(DESIGN_SERVICES)
+DESIGN_UPLOADS = Path(__file__).resolve().parents[2] / "quotation_uploads"
+DESIGN_UPLOADS.mkdir(exist_ok=True)
+DESIGN_FILE_TYPES = {"application/pdf", "image/jpeg", "image/png", "image/webp"}
 
 
 class LinePayload(BaseModel):
@@ -38,6 +45,7 @@ class LinePayload(BaseModel):
 
 class QuotePayload(BaseModel):
     client_id: int
+    design_request_id: int | None = None
     exhibition_id: int | None = None
     booth_id: int | None = None
     issue_date: date
@@ -45,6 +53,9 @@ class QuotePayload(BaseModel):
     currency: str = "INR"
     discount: Decimal = Field(default=0, ge=0)
     notes: str | None = None
+    booth_details: str | None = None
+    manpower_details: str | None = None
+    transportation_details: str | None = None
     line_items: list[LinePayload] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -55,6 +66,12 @@ class QuotePayload(BaseModel):
 
 class DecisionPayload(BaseModel):
     comments: str | None = None
+
+
+class NegotiationPayload(BaseModel):
+    summary: str = Field(min_length=3, max_length=2000)
+    agreed_terms: str | None = Field(default=None, max_length=2000)
+    next_follow_up: datetime | None = None
 
 
 class DeliveryPayload(BaseModel):
@@ -80,7 +97,9 @@ def get_quote(db, quote_id, user):
 def calculate(items, quote_discount):
     rows=[];subtotal=Decimal(0);tax=Decimal(0)
     for item in items:
-        if item.service not in SERVICES: raise HTTPException(status_code=422,detail=f"Invalid service: {item.service}")
+        if item.service not in ALL_SERVICES: raise HTTPException(status_code=422,detail=f"Invalid service: {item.service}")
+        if item.service == "Others" and not (item.description or "").strip():
+            raise HTTPException(status_code=422,detail="Describe the custom service selected under Others")
         base=money(item.quantity*item.unit_price)
         if item.discount>base: raise HTTPException(status_code=422,detail="Line-item discount cannot exceed its subtotal")
         item_tax=money((base-item.discount)*item.gst_rate/Decimal(100));line_total=money(base-item.discount+item_tax)
@@ -91,10 +110,28 @@ def calculate(items, quote_discount):
 
 def snapshot(db,quote):
     lines=db.query(QuotationLineItem).filter_by(quotation_id=quote.id).all()
-    return {"quote_number":quote.quotation_number,"status":quote.status,"revision":quote.revision_number,"client_id":quote.client_id,"exhibition_id":quote.exhibition_id,"booth_id":quote.booth_id,"issue_date":str(quote.issue_date),"expiry_date":str(quote.expiry_date),"currency":quote.currency,"subtotal":str(quote.subtotal),"gst_amount":str(quote.gst_amount),"discount":str(quote.discount),"amount":str(quote.amount),"notes":quote.notes,"line_items":[{"service":x.service,"description":x.description,"quantity":str(x.quantity),"unit":x.unit,"unit_price":str(x.unit_price),"discount":str(x.discount),"gst_rate":str(x.gst_rate),"tax_amount":str(x.tax_amount),"line_total":str(x.line_total)} for x in lines]}
+    return {"quote_number":quote.quotation_number,"status":quote.status,"revision":quote.revision_number,"client_id":quote.client_id,"design_request_id":quote.design_request_id,"exhibition_id":quote.exhibition_id,"booth_id":quote.booth_id,"booth_details":quote.booth_details,"manpower_details":quote.manpower_details,"transportation_details":quote.transportation_details,"issue_date":str(quote.issue_date),"expiry_date":str(quote.expiry_date),"currency":quote.currency,"subtotal":str(quote.subtotal),"gst_amount":str(quote.gst_amount),"discount":str(quote.discount),"amount":str(quote.amount),"notes":quote.notes,"line_items":[{"service":x.service,"description":x.description,"quantity":str(x.quantity),"unit":x.unit,"unit_price":str(x.unit_price),"discount":str(x.discount),"gst_rate":str(x.gst_rate),"tax_amount":str(x.tax_amount),"line_total":str(x.line_total)} for x in lines]}
 
 
 def history(db,quote,user,status_value,comments=None): db.add(QuotationStatusHistory(quotation_id=quote.id,actor_id=user.id,status=status_value,comments=comments))
+
+
+def set_client_stage(client, design_stage, booth_stage):
+    client.workflow_stage = design_stage if client.client_type == "Design Client" else booth_stage
+
+
+def sync_design_lead(db, quote, quote_status):
+    """Keep quotation states outside the deliberately short Lead workflow."""
+    if not quote.design_request_id:
+        return
+    request = db.query(DesignRequest).filter_by(id=quote.design_request_id).first()
+    lead = db.query(Lead).filter_by(id=request.lead_id).first() if request and request.lead_id else None
+    if not lead:
+        return
+    if lead.status == "Converted":
+        return
+    if quote_status in {"Draft", "Pending Approval", "Approved", "Sent", "Negotiation", "Accepted", "Rejected", "Converted"}:
+        lead.status = "Design Approved"
 
 
 def send_email(recipient, subject, message, attachment, filename, response_url):
@@ -113,55 +150,61 @@ def send_email(recipient, subject, message, attachment, filename, response_url):
 
 
 def convert_accepted_quote(db,quote,actor):
-    if not quote.booth_id: raise HTTPException(status_code=409,detail="A booth is required to create a booking")
-    booth=db.query(Booth).filter_by(id=quote.booth_id).first()
-    if not booth: raise HTTPException(status_code=404,detail="The selected booth no longer exists")
-    booking=db.query(BoothBooking).filter_by(id=quote.booth_booking_id).first() if quote.booth_booking_id else None
-    if not booking:
-        booking=db.query(BoothBooking).filter(BoothBooking.booth_id==booth.id,BoothBooking.client_id==quote.client_id,BoothBooking.status.in_(["Reserved","Payment Pending","Booked","Confirmed","Occupied"])).order_by(BoothBooking.id.desc()).first()
-    if booking:
-        if booking.client_id!=quote.client_id or booking.booth_id!=booth.id: raise HTTPException(status_code=409,detail="The linked booth reservation belongs to a different client")
+    client=db.query(Client).filter_by(id=quote.client_id).first()
+    if not client: raise HTTPException(status_code=404,detail="Client not found")
+    booth=None;booking=None
+    if client.client_type == "Booth Client":
+        if not quote.booth_id: raise HTTPException(status_code=409,detail="A Booth Client quotation must be linked to a booth")
+        booth=db.query(Booth).filter_by(id=quote.booth_id).first()
+        if not booth: raise HTTPException(status_code=404,detail="The selected booth no longer exists")
+    else:
+        request=db.query(DesignRequest).filter_by(id=quote.design_request_id,client_id=client.id).first()
+        if not request or not request.approved_at:
+            raise HTTPException(status_code=409,detail="The client design must be approved before quotation conversion")
+    if booth:
+        booking=db.query(BoothBooking).filter_by(id=quote.booth_booking_id).first() if quote.booth_booking_id else None
+        if not booking:
+            booking=db.query(BoothBooking).filter(BoothBooking.booth_id==booth.id,BoothBooking.client_id==quote.client_id,BoothBooking.status.in_(["Reserved","Payment Pending","Booked","Confirmed","Occupied"])).order_by(BoothBooking.id.desc()).first()
+        if not booking:
+            raise HTTPException(status_code=409,detail="The Booth Client must have an active reservation before accepting the quotation")
+        if booking.client_id!=quote.client_id: raise HTTPException(status_code=409,detail="The linked booth reservation belongs to another client")
         quote.booth_booking_id=booking.id;booking.quotation_id=quote.id
         if booking.status == "Reserved": booking.status="Booked"
         if booth.booking_status == "Reserved": booth.booking_status="Booked"
-        if booth.availability_status=="Available": booth.availability_status="Reserved"
-    else:
-        if booth.booking_status!="Available" or booth.availability_status!="Available":
-            owner="another client" if booth.assigned_client_id and booth.assigned_client_id!=quote.client_id else "an active booking"
-            raise HTTPException(status_code=409,detail=f"The selected booth is reserved by {owner}")
-        changed=db.query(Booth).filter(Booth.id==booth.id,Booth.booking_status=="Available",Booth.availability_status=="Available").update({Booth.booking_status:"Booked",Booth.availability_status:"Reserved",Booth.assigned_client_id:quote.client_id,Booth.sales_executive_id:quote.sales_executive_id},synchronize_session=False)
-        if changed!=1: db.rollback();raise HTTPException(status_code=409,detail="The selected booth was reserved by another user")
-        booking=BoothBooking(booth_id=booth.id,client_id=quote.client_id,sales_executive_id=quote.sales_executive_id,status="Booked",total_price=quote.subtotal,gst_amount=quote.gst_amount,discount=quote.discount,final_price=quote.amount);db.add(booking);db.flush();booking.booking_code=f"BOOTH-BOOK-{booking.id:06d}";quote.booth_booking_id=booking.id;booking.quotation_id=quote.id
-    invoice=db.query(Invoice).filter((Invoice.id==booking.invoice_id) | (Invoice.quotation_id==quote.id)).first()
+        booth.availability_status="Reserved"
+    invoice=db.query(Invoice).filter_by(quotation_id=quote.id).first()
     if not invoice:
-        invoice=Invoice(invoice_number="PENDING",client_id=quote.client_id,quotation_id=quote.id,exhibition=db.query(Exhibition).filter_by(id=quote.exhibition_id).first().name if quote.exhibition_id else None,amount=quote.amount,subtotal=quote.subtotal,gst_amount=quote.gst_amount,discount=quote.discount,balance_due=quote.amount,paid_amount=0,currency=quote.currency,status="Generated",invoice_date=date.today(),due_date=date.today().fromordinal(date.today().toordinal()+7),issued_at=datetime.utcnow(),generated_at=datetime.utcnow(),booth_booking_id=booking.id);db.add(invoice);db.flush();invoice.invoice_number=f"INV-{datetime.utcnow().year}-{invoice.id:06d}";booking.invoice_id=invoice.id
-        for line in db.query(QuotationLineItem).filter_by(quotation_id=quote.id).all(): db.add(InvoiceLineItem(invoice_id=invoice.id,description=line.service+(f" — {line.description}" if line.description else ""),quantity=line.quantity,unit_price=line.unit_price,gst_rate=line.gst_rate,line_total=line.line_total))
+        invoice=Invoice(invoice_number="PENDING",client_id=quote.client_id,quotation_id=quote.id,
+            exhibition=db.query(Exhibition).filter_by(id=quote.exhibition_id).first().name if quote.exhibition_id and db.query(Exhibition).filter_by(id=quote.exhibition_id).first() else None,
+            amount=quote.amount,subtotal=quote.subtotal,gst_amount=quote.gst_amount,discount=quote.discount,
+            balance_due=quote.amount,paid_amount=0,currency=quote.currency,status="Generated",invoice_date=date.today(),
+            due_date=date.today().fromordinal(date.today().toordinal()+7),issued_at=datetime.utcnow(),generated_at=datetime.utcnow(),
+            booth_booking_id=booking.id if booking else None)
+        db.add(invoice);db.flush();invoice.invoice_number=f"INV-{datetime.utcnow().year}-{invoice.id:06d}"
+        if booking: booking.invoice_id=invoice.id
+        for line in db.query(QuotationLineItem).filter_by(quotation_id=quote.id).all():
+            db.add(InvoiceLineItem(invoice_id=invoice.id,description=line.service+(f" — {line.description}" if line.description else ""),quantity=line.quantity,unit_price=line.unit_price,gst_rate=line.gst_rate,line_total=line.line_total))
+    if booth:
+        db.add(BoothAuditLog(booth_id=booth.id,actor_id=actor.id,action="quotation_accepted_booking_created",details=json.dumps({"quotation":quote.quotation_number,"booking":booking.booking_code,"status":booking.status})))
+    if money(invoice.balance_due) == 0:
+        invoice.status = "Paid"
+        client.workflow_stage = "Closed Client"
     else:
-        invoice.quotation_id=quote.id;invoice.booth_booking_id=booking.id
-        invoice.subtotal=quote.subtotal;invoice.gst_amount=quote.gst_amount;invoice.discount=quote.discount
-        invoice.amount=quote.amount;invoice.balance_due=money(quote.amount)-money(invoice.paid_amount);invoice.currency=quote.currency
-        if invoice.status in {"Pending", "Draft"}:
-            invoice.status="Generated";invoice.generated_at=invoice.generated_at or datetime.utcnow();invoice.invoice_date=invoice.invoice_date or date.today();invoice.due_date=invoice.due_date or date.today().fromordinal(date.today().toordinal()+7)
-        if not db.query(InvoiceLineItem).filter_by(invoice_id=invoice.id).first():
-            for line in db.query(QuotationLineItem).filter_by(quotation_id=quote.id).all():
-                db.add(InvoiceLineItem(invoice_id=invoice.id,description=line.service+(f" — {line.description}" if line.description else ""),quantity=line.quantity,unit_price=line.unit_price,gst_rate=line.gst_rate,line_total=line.line_total))
-    db.add(BoothAuditLog(
-        booth_id=booth.id,
-        actor_id=actor.id,
-        action="quotation_accepted_booking_created",
-        details=json.dumps({"quotation": quote.quotation_number, "booking": booking.booking_code, "status": booking.status}),
-    ))
-    quote.status="Converted";quote.converted_at=datetime.utcnow();history(db,quote,actor,"Converted","Booking and invoice generated")
+        set_client_stage(client,"Invoice","Finance / Payment")
+    quote.status="Converted";quote.converted_at=datetime.utcnow();history(db,quote,actor,"Converted","Invoice generated after client acceptance")
 
 
 def serialize(db,quote,detail=False):
     client=db.query(Client).filter_by(id=quote.client_id).first();exhibition=db.query(Exhibition).filter_by(id=quote.exhibition_id).first() if quote.exhibition_id else None;booth=db.query(Booth).filter_by(id=quote.booth_id).first() if quote.booth_id else None;executive=db.query(User).filter_by(id=quote.sales_executive_id).first() if quote.sales_executive_id else None
-    result={"id":quote.id,"quote_number":quote.quotation_number,"client_id":quote.client_id,"client":client.company_name if client else "—","client_email":client.email if client else None,"exhibition_id":quote.exhibition_id,"exhibition":exhibition.name if exhibition else None,"booth_id":quote.booth_id,"booth":booth.booth_number if booth else None,"sales_executive":executive.name if executive else None,"issue_date":quote.issue_date or quote.issued_at.date(),"expiry_date":quote.expiry_date,"currency":quote.currency or "INR","subtotal":float(quote.subtotal or quote.amount or 0),"gst_amount":float(quote.gst_amount or 0),"discount":float(quote.discount or 0),"total_amount":float(quote.amount or 0),"notes":quote.notes,"status":quote.status,"revision_number":quote.revision_number or 1,"approved_at":quote.approved_at,"sent_at":quote.sent_at,"accepted_at":quote.accepted_at,"booth_booking_id":quote.booth_booking_id}
+    request=db.query(DesignRequest).filter_by(id=quote.design_request_id).first() if quote.design_request_id else None;lead=db.query(Lead).filter_by(id=request.lead_id).first() if request and request.lead_id else None
+    invoice=db.query(Invoice).filter_by(quotation_id=quote.id).first()
+    result={"id":quote.id,"quote_number":quote.quotation_number,"client_id":quote.client_id,"client_code":client.client_code if client else None,"company_name":lead.company_name if lead else (client.company_name if client else "—"),"client":lead.company_name if lead else (client.company_name if client else "—"),"client_contact":client.contact_person if client and client.contact_person else (lead.contact_person if lead else None),"client_type":client.client_type if client else None,"client_email":client.email if client else None,"originating_lead_id":lead.lead_code if lead else None,"design_request_code":request.request_code if request else None,"exhibition_id":quote.exhibition_id,"exhibition":exhibition.name if exhibition else None,"booth_id":quote.booth_id,"booth":booth.booth_number if booth else None,"booth_details":quote.booth_details,"manpower_details":quote.manpower_details,"transportation_details":quote.transportation_details,"design_request_id":quote.design_request_id,"sales_executive":executive.name if executive else None,"issue_date":quote.issue_date or quote.issued_at.date(),"expiry_date":quote.expiry_date,"currency":quote.currency or "INR","subtotal":float(quote.subtotal or quote.amount or 0),"gst_amount":float(quote.gst_amount or 0),"discount":float(quote.discount or 0),"total_amount":float(quote.amount or 0),"notes":quote.notes,"status":quote.status,"revision_number":quote.revision_number or 1,"approved_at":quote.approved_at,"sent_at":quote.sent_at,"accepted_at":quote.accepted_at,"booth_booking_id":quote.booth_booking_id,"invoice_number":invoice.invoice_number if invoice else None,"invoice_status":invoice.status if invoice else None,"invoice_balance":float(invoice.balance_due or 0) if invoice else None,"client_stage":client.workflow_stage if client else None}
     if detail:
         result["line_items"]=[{"id":x.id,"service":x.service,"description":x.description,"quantity":float(x.quantity),"unit":x.unit,"unit_price":float(x.unit_price),"discount":float(x.discount),"gst_rate":float(x.gst_rate),"tax_amount":float(x.tax_amount),"line_total":float(x.line_total)} for x in db.query(QuotationLineItem).filter_by(quotation_id=quote.id).all()]
         result["revisions"]=[{"revision_number":x.revision_number,"created_at":x.created_at,"snapshot":json.loads(x.snapshot)} for x in db.query(QuotationRevision).filter_by(quotation_id=quote.id).order_by(QuotationRevision.revision_number.desc()).all()]
         result["history"]=[{"status":x.status,"comments":x.comments,"actor":x.actor.name,"created_at":x.created_at} for x in db.query(QuotationStatusHistory).filter_by(quotation_id=quote.id).order_by(QuotationStatusHistory.created_at.desc()).all()]
         result["deliveries"]=[{"recipient":x.recipient,"subject":x.subject,"status":x.delivery_status,"sent_at":x.sent_at} for x in db.query(QuotationDeliveryLog).filter_by(quotation_id=quote.id).order_by(QuotationDeliveryLog.sent_at.desc()).all()]
+        result["attachments"]=[{"id":x.id,"name":x.original_name,"content_type":x.content_type,"size_bytes":x.size_bytes} for x in db.query(QuotationAttachment).filter_by(quotation_id=quote.id).order_by(QuotationAttachment.id).all()]
     return result
 
 
@@ -175,7 +218,13 @@ def replace_lines(db,quote,payload):
 def options(user:User=Depends(require_role(ROLES)),db:Session=Depends(get_db)):
     clients=db.query(Client).filter_by(is_archived=False)
     if user.role.name=="Sales Executive": clients=clients.filter(Client.assigned_to==user.id)
-    return {"clients":[{"id":x.id,"name":x.company_name,"email":x.email} for x in clients.order_by(Client.company_name).all()],"exhibitions":[{"id":x.id,"name":x.name} for x in db.query(Exhibition).filter_by(is_archived=False).all()],"booths":[{"id":x.id,"number":x.booth_number,"exhibition_id":x.exhibition_id,"price":float(x.final_price),"status":x.booking_status} for x in db.query(Booth).filter(Booth.is_archived.is_(False)).all()],"services":SERVICES}
+    client_rows=[]
+    for x in clients.order_by(Client.company_name).all():
+        approved=db.query(DesignRequest).filter(DesignRequest.client_id==x.id,DesignRequest.approved_at.isnot(None)).order_by(DesignRequest.approved_at.desc()).first()
+        client_rows.append({"id":x.id,"name":x.company_name,"email":x.email,"client_type":x.client_type,"design_approved":bool(approved),"design_request_id":approved.id if approved else None,"design_request_code":approved.request_code if approved else None,"design_exhibition_id":approved.exhibition_id if approved else None,"design_booth_number":approved.booth.booth_number if approved and approved.booth else None,"design_booth_details":f"Booth {approved.booth.booth_number} · Hall {approved.booth.hall_number} · {approved.booth.width} × {approved.booth.length} m" if approved and approved.booth else "As per approved design"})
+    visible_client_ids={row["id"] for row in client_rows}
+    approved_requests=db.query(DesignRequest).filter(DesignRequest.approved_at.isnot(None),DesignRequest.client_id.in_(visible_client_ids or {-1})).order_by(DesignRequest.approved_at.desc()).all()
+    return {"clients":client_rows,"design_requests":[{"id":x.id,"client_id":x.client_id,"code":x.request_code,"lead_id":x.lead.lead_code if x.lead else None,"company_name":x.lead.company_name if x.lead else x.client.company_name} for x in approved_requests],"exhibitions":[{"id":x.id,"name":x.name} for x in db.query(Exhibition).filter_by(is_archived=False).all()],"booths":[{"id":x.id,"number":x.booth_number,"exhibition_id":x.exhibition_id,"price":float(x.final_price),"status":x.booking_status,"client_id":x.assigned_client_id,"hall_number":x.hall_number,"width":float(x.width),"length":float(x.length),"area":float(x.area)} for x in db.query(Booth).filter(Booth.is_archived.is_(False)).all()],"services":SERVICES,"design_services":DESIGN_SERVICES}
 
 
 @router.get("")
@@ -189,9 +238,19 @@ def list_quotes(status_filter:str|None=None,user:User=Depends(require_role(ROLES
 def create_quote(payload:QuotePayload,user:User=Depends(require_role(["Sales Executive"])),db:Session=Depends(get_db)):
     client=db.query(Client).filter_by(id=payload.client_id,assigned_to=user.id,is_archived=False).first()
     if not client: raise HTTPException(status_code=404,detail="Client not found")
-    if payload.booth_id and not db.query(Booth).filter_by(id=payload.booth_id).first(): raise HTTPException(status_code=404,detail="Booth not found")
-    quote=ClientQuotation(client_id=client.id,exhibition_id=payload.exhibition_id,booth_id=payload.booth_id,sales_executive_id=user.id,quotation_number="PENDING",status="Draft",issue_date=payload.issue_date,expiry_date=payload.expiry_date,currency=payload.currency,notes=payload.notes,revision_number=1)
-    db.add(quote);db.flush();quote.quotation_number=f"QT-{datetime.utcnow().year}-{quote.id:06d}";replace_lines(db,quote,payload);history(db,quote,user,"Draft","Quotation created");db.commit();db.refresh(quote);return serialize(db,quote,True)
+    design_request=None
+    if client.client_type == "Design Client":
+        if payload.booth_id: raise HTTPException(status_code=422,detail="Design Client quotations are linked to the approved design, not a booth booking")
+        if any(item.service not in DESIGN_SERVICES for item in payload.line_items): raise HTTPException(status_code=422,detail="Use the Design Quotation item list; enter manpower and transportation in their separate detail fields")
+        if not payload.design_request_id: raise HTTPException(status_code=422,detail="Select the approved design for this quotation")
+        design_request=db.query(DesignRequest).filter_by(id=payload.design_request_id,client_id=client.id).filter(DesignRequest.approved_at.isnot(None)).first()
+        if not design_request: raise HTTPException(status_code=409,detail="The selected approved design does not belong to this client")
+    else:
+        if not payload.booth_id: raise HTTPException(status_code=422,detail="Select the Booth Client's reserved booth")
+        booth=db.query(Booth).filter_by(id=payload.booth_id,assigned_client_id=client.id).first()
+        if not booth: raise HTTPException(status_code=409,detail="The selected booth is not reserved for this Booth Client")
+    quote=ClientQuotation(client_id=client.id,exhibition_id=None if design_request else payload.exhibition_id,booth_id=payload.booth_id,design_request_id=design_request.id if design_request else None,sales_executive_id=user.id,quotation_number="PENDING",status="Draft",issue_date=payload.issue_date,expiry_date=payload.expiry_date,currency=payload.currency,notes=payload.notes,booth_details=payload.booth_details,manpower_details=payload.manpower_details,transportation_details=payload.transportation_details,revision_number=1)
+    db.add(quote);db.flush();quote.quotation_number=f"QT-{datetime.utcnow().year}-{quote.id:06d}";replace_lines(db,quote,payload);history(db,quote,user,"Draft","Quotation created");set_client_stage(client,"Quotation","Quotation Draft");sync_design_lead(db,quote,"Draft");db.commit();db.refresh(quote);return serialize(db,quote,True)
 
 
 @router.get("/{quote_id}")
@@ -203,29 +262,72 @@ def detail(quote_id:int,user:User=Depends(require_role(ROLES)),db:Session=Depend
 def update_quote(quote_id:int,payload:QuotePayload,user:User=Depends(require_role(["Sales Executive"])),db:Session=Depends(get_db)):
     quote=get_quote(db,quote_id,user)
     if quote.status not in {"Draft","Rejected"}: raise HTTPException(status_code=409,detail="Only Draft or Rejected quotations can be edited")
+    client=db.query(Client).filter_by(id=payload.client_id,assigned_to=user.id,is_archived=False).first()
+    if not client: raise HTTPException(status_code=404,detail="Client not found")
+    if client.client_type=="Design Client":
+        if any(item.service not in DESIGN_SERVICES for item in payload.line_items): raise HTTPException(status_code=422,detail="Use the Design Quotation item list; enter manpower and transportation in their separate detail fields")
+        if not payload.design_request_id: raise HTTPException(status_code=422,detail="Select the approved design for this quotation")
+        request=db.query(DesignRequest).filter_by(id=payload.design_request_id,client_id=client.id).filter(DesignRequest.approved_at.isnot(None)).first()
+        if not request: raise HTTPException(status_code=409,detail="The selected approved design does not belong to this client")
+        if payload.booth_id: raise HTTPException(status_code=422,detail="Design Client quotations cannot be linked to a booth")
+        quote.design_request_id=request.id
+        payload.exhibition_id=None
+    else:
+        booth=db.query(Booth).filter_by(id=payload.booth_id,assigned_client_id=client.id).first() if payload.booth_id else None
+        if not booth: raise HTTPException(status_code=409,detail="Select the booth reserved for this Booth Client")
+        quote.design_request_id=None
     db.add(QuotationRevision(quotation_id=quote.id,revision_number=quote.revision_number, snapshot=json.dumps(snapshot(db,quote),default=str),created_by=user.id));quote.revision_number+=1
-    for key in ["client_id","exhibition_id","booth_id","issue_date","expiry_date","currency","notes"]: setattr(quote,key,getattr(payload,key))
-    replace_lines(db,quote,payload);quote.status="Draft";history(db,quote,user,"Draft",f"Revision {quote.revision_number} saved");db.commit();return serialize(db,quote,True)
+    for key in ["client_id","exhibition_id","booth_id","booth_details","manpower_details","transportation_details","issue_date","expiry_date","currency","notes"]: setattr(quote,key,getattr(payload,key))
+    replace_lines(db,quote,payload);quote.status="Draft";history(db,quote,user,"Draft",f"Revision {quote.revision_number} saved");sync_design_lead(db,quote,"Draft");db.commit();return serialize(db,quote,True)
 
 
 @router.delete("/{quote_id}",status_code=status.HTTP_204_NO_CONTENT)
 def delete_quote(quote_id:int,user:User=Depends(require_role(["Sales Executive"])),db:Session=Depends(get_db)):
     quote=get_quote(db,quote_id,user)
     if quote.status!="Draft": raise HTTPException(status_code=409,detail="Only Draft quotations can be deleted")
-    db.query(QuotationLineItem).filter_by(quotation_id=quote.id).delete();db.query(QuotationStatusHistory).filter_by(quotation_id=quote.id).delete();db.query(QuotationRevision).filter_by(quotation_id=quote.id).delete();db.delete(quote);db.commit()
+    attachments=db.query(QuotationAttachment).filter_by(quotation_id=quote.id).all()
+    db.query(QuotationLineItem).filter_by(quotation_id=quote.id).delete();db.query(QuotationStatusHistory).filter_by(quotation_id=quote.id).delete();db.query(QuotationRevision).filter_by(quotation_id=quote.id).delete();db.query(QuotationAttachment).filter_by(quotation_id=quote.id).delete();db.delete(quote);db.commit()
+    for attachment in attachments:
+        path=DESIGN_UPLOADS/attachment.stored_name
+        if path.is_file(): path.unlink()
+
+
+@router.post("/{quote_id}/attachments",status_code=status.HTTP_201_CREATED)
+async def upload_attachment(quote_id:int,attachment:UploadFile=File(...),user:User=Depends(require_role(["Sales Executive"])),db:Session=Depends(get_db)):
+    quote=get_quote(db,quote_id,user)
+    client=db.query(Client).filter_by(id=quote.client_id).first()
+    if not client or client.client_type!="Design Client": raise HTTPException(409,"Design files can only be attached to Design Quotations")
+    if quote.status not in {"Draft","Rejected"}: raise HTTPException(409,"Attachments can only be changed while the quotation is editable")
+    if attachment.content_type not in DESIGN_FILE_TYPES: raise HTTPException(415,"Upload a PDF, JPG, PNG, or WebP design")
+    content=await attachment.read()
+    if not content or len(content)>15*1024*1024: raise HTTPException(413,"Design attachment must be between 1 byte and 15 MB")
+    suffix=Path(attachment.filename or "design.pdf").suffix.lower();stored=f"{uuid.uuid4().hex}{suffix}";(DESIGN_UPLOADS/stored).write_bytes(content)
+    row=QuotationAttachment(quotation_id=quote.id,original_name=Path(attachment.filename or "design").name,stored_name=stored,content_type=attachment.content_type,size_bytes=len(content),uploaded_by=user.id)
+    db.add(row);db.commit();db.refresh(row);return {"id":row.id,"name":row.original_name,"content_type":row.content_type,"size_bytes":row.size_bytes}
+
+
+@router.get("/{quote_id}/attachments/{attachment_id}")
+def attachment_file(quote_id:int,attachment_id:int,download:bool=False,user:User=Depends(require_role(ROLES)),db:Session=Depends(get_db)):
+    get_quote(db,quote_id,user);row=db.query(QuotationAttachment).filter_by(id=attachment_id,quotation_id=quote_id).first()
+    if not row: raise HTTPException(404,"Quotation design attachment not found")
+    path=DESIGN_UPLOADS/row.stored_name
+    if not path.is_file(): raise HTTPException(404,"Quotation design file is missing")
+    return FileResponse(path,media_type=row.content_type,filename=row.original_name if download else None,content_disposition_type="attachment" if download else "inline")
 
 
 @router.post("/{quote_id}/duplicate",status_code=status.HTTP_201_CREATED)
 def duplicate_quote(quote_id:int,user:User=Depends(require_role(["Sales Executive"])),db:Session=Depends(get_db)):
-    source=get_quote(db,quote_id,user);data=snapshot(db,source);payload=QuotePayload(client_id=source.client_id,exhibition_id=source.exhibition_id,booth_id=source.booth_id,issue_date=date.today(),expiry_date=max(date.today().fromordinal(date.today().toordinal()+1),source.expiry_date or date.today().fromordinal(date.today().toordinal()+7)),currency=source.currency,discount=source.discount,notes=f"Duplicate of {source.quotation_number}",line_items=[LinePayload(**{k:item[k] for k in ["service","description","quantity","unit","unit_price","discount","gst_rate"]}) for item in data["line_items"]]);return create_quote(payload,user,db)
+    source=get_quote(db,quote_id,user);data=snapshot(db,source);payload=QuotePayload(client_id=source.client_id,design_request_id=source.design_request_id,exhibition_id=source.exhibition_id,booth_id=source.booth_id,booth_details=source.booth_details,manpower_details=source.manpower_details,transportation_details=source.transportation_details,issue_date=date.today(),expiry_date=max(date.today().fromordinal(date.today().toordinal()+1),source.expiry_date or date.today().fromordinal(date.today().toordinal()+7)),currency=source.currency,discount=source.discount,notes=f"Duplicate of {source.quotation_number}",line_items=[LinePayload(**{k:item[k] for k in ["service","description","quantity","unit","unit_price","discount","gst_rate"]}) for item in data["line_items"]]);return create_quote(payload,user,db)
 
 
 @router.post("/{quote_id}/submit")
 def submit(quote_id:int,user:User=Depends(require_role(["Sales Executive"])),db:Session=Depends(get_db)):
     quote=get_quote(db,quote_id,user)
     if quote.status not in {"Draft","Rejected"}: raise HTTPException(status_code=409,detail="Quotation cannot be submitted from its current status")
-    quote.status="Pending Approval";history(db,quote,user,quote.status)
+    if money(quote.amount) <= 0: raise HTTPException(status_code=422,detail="Quotation total must be greater than zero before manager approval")
+    quote.status="Pending Approval";history(db,quote,user,quote.status);sync_design_lead(db,quote,quote.status)
     client=db.query(Client).filter_by(id=quote.client_id).first()
+    if client: set_client_stage(client,"Quotation","Manager Approval")
     notify_managers(db,client.company_name if client else "Client",f"Quotation {quote.quotation_number}","Quotation",quote.id,"/quotations",f"quotation-approval:{quote.id}:{quote.revision_number}")
     db.commit();return serialize(db,quote)
 
@@ -234,7 +336,9 @@ def submit(quote_id:int,user:User=Depends(require_role(["Sales Executive"])),db:
 def approve(quote_id:int,payload:DecisionPayload,user:User=Depends(require_role(["Sales Manager","Administrator"])),db:Session=Depends(get_db)):
     quote=get_quote(db,quote_id,user)
     if quote.status!="Pending Approval": raise HTTPException(status_code=409,detail="Only Pending Approval quotations can be approved")
-    quote.status="Approved";quote.approved_by=user.id;quote.approved_at=datetime.utcnow();history(db,quote,user,"Approved",payload.comments)
+    quote.status="Approved";quote.approved_by=user.id;quote.approved_at=datetime.utcnow();history(db,quote,user,"Approved",payload.comments);sync_design_lead(db,quote,"Approved")
+    client=db.query(Client).filter_by(id=quote.client_id).first()
+    if client: set_client_stage(client,"Quotation","Quotation Approved")
     create_notification(db, quote.sales_executive_id, "Quotation Approved", f"Quotation approved: {quote.quotation_number}",
                         f"{user.name} approved the quotation. It is ready to send to the client.", "Quotation", quote.id,
                         "/quotations", f"quotation-approved:{quote.id}")
@@ -246,7 +350,10 @@ def reject(quote_id:int,payload:DecisionPayload,user:User=Depends(require_role([
     quote=get_quote(db,quote_id,user)
     if quote.status!="Pending Approval": raise HTTPException(status_code=409,detail="Only Pending Approval quotations can be rejected")
     if not payload.comments: raise HTTPException(status_code=422,detail="Rejection reason is required")
-    quote.status="Rejected";quote.rejected_at=datetime.utcnow();history(db,quote,user,"Rejected",payload.comments);db.commit();return serialize(db,quote)
+    quote.status="Rejected";quote.rejected_at=datetime.utcnow();history(db,quote,user,"Rejected",payload.comments);sync_design_lead(db,quote,"Rejected")
+    client=db.query(Client).filter_by(id=quote.client_id).first()
+    if client: set_client_stage(client,"Quotation","Quotation Revision")
+    db.commit();return serialize(db,quote)
 
 
 @router.post("/{quote_id}/send")
@@ -262,15 +369,30 @@ def send_quote(quote_id:int,payload:DeliveryPayload,user:User=Depends(require_ro
     except Exception as exc:
         db.rollback();db.add(QuotationDeliveryLog(quotation_id=quote.id,recipient=recipient,subject=payload.subject,message=payload.message,delivery_status=f"Failed: {str(exc)[:120]}",sent_by=user.id));db.commit()
         raise HTTPException(status_code=502,detail=f"Email delivery failed: {exc}")
-    db.add(QuotationDeliveryLog(quotation_id=quote.id,recipient=recipient,subject=payload.subject,message=payload.message,delivery_status="Delivered via SMTP",sent_by=user.id));quote.status="Sent";quote.sent_at=datetime.utcnow();history(db,quote,user,"Sent",f"Email delivered to registered address {recipient}");db.commit();return serialize(db,quote)
+    db.add(QuotationDeliveryLog(quotation_id=quote.id,recipient=recipient,subject=payload.subject,message=payload.message,delivery_status="Delivered via SMTP",sent_by=user.id));quote.status="Sent";quote.sent_at=datetime.utcnow();history(db,quote,user,"Sent",f"Email delivered to registered address {recipient}");sync_design_lead(db,quote,"Sent")
+    set_client_stage(client,"Quotation","Quotation Sent")
+    db.commit();return serialize(db,quote)
+
+
+@router.post("/{quote_id}/negotiate")
+def negotiate(quote_id:int,payload:NegotiationPayload,user:User=Depends(require_role(["Sales Executive"])),db:Session=Depends(get_db)):
+    quote=get_quote(db,quote_id,user)
+    if quote.status!="Sent": raise HTTPException(status_code=409,detail="Negotiation starts after the quotation is sent")
+    details=[f"Discussion: {payload.summary.strip()}"]
+    if payload.agreed_terms and payload.agreed_terms.strip(): details.append(f"Agreed terms: {payload.agreed_terms.strip()}")
+    if payload.next_follow_up: details.append(f"Next follow-up: {payload.next_follow_up.isoformat()}")
+    quote.status="Negotiation";history(db,quote,user,"Negotiation"," | ".join(details));sync_design_lead(db,quote,"Negotiation")
+    client=db.query(Client).filter_by(id=quote.client_id).first()
+    if client: client.workflow_stage="Negotiation"
+    db.commit();return serialize(db,quote)
 
 
 @router.post("/{quote_id}/accept")
 def accept(quote_id:int,user:User=Depends(require_role(["Sales Executive"])),db:Session=Depends(get_db)):
     quote=get_quote(db,quote_id,user)
-    if quote.status!="Sent": raise HTTPException(status_code=409,detail="Only Sent quotations can be accepted")
+    if quote.status not in {"Sent","Negotiation"}: raise HTTPException(status_code=409,detail="Only Sent or Negotiation quotations can be accepted")
     if not quote.expiry_date or quote.expiry_date<date.today(): quote.status="Expired";history(db,quote,user,"Expired");db.commit();raise HTTPException(status_code=409,detail="Expired quotations cannot be accepted")
-    quote.status="Accepted";quote.accepted_at=datetime.utcnow();history(db,quote,user,"Accepted");convert_accepted_quote(db,quote,user);db.commit();return serialize(db,quote,True)
+    quote.status="Accepted";quote.accepted_at=datetime.utcnow();history(db,quote,user,"Accepted");sync_design_lead(db,quote,"Accepted");convert_accepted_quote(db,quote,user);db.commit();return serialize(db,quote,True)
 
 
 def response_token(db,raw_token):
@@ -282,7 +404,7 @@ def response_token(db,raw_token):
 @public_router.get("/{raw_token}",response_class=HTMLResponse)
 def response_page(raw_token:str,db:Session=Depends(get_db)):
     token=response_token(db,raw_token);quote=db.query(ClientQuotation).filter_by(id=token.quotation_id).first();client=db.query(Client).filter_by(id=quote.client_id).first()
-    disabled=token.used_at is not None or token.expires_at<datetime.utcnow() or quote.status!="Sent"
+    disabled=token.used_at is not None or token.expires_at<datetime.utcnow() or quote.status not in {"Sent","Negotiation"}
     state=f"This quotation was {token.decision.lower()}." if token.decision else ("This response link has expired or is no longer active." if disabled else "Please accept or reject this quotation.")
     buttons="" if disabled else f'<form method="post" action="/api/quotation-response/{raw_token}/accept"><button class="accept">Accept quotation</button></form><form method="post" action="/api/quotation-response/{raw_token}/reject"><textarea name="comments" placeholder="Optional rejection reason"></textarea><button class="reject">Reject quotation</button></form>'
     return HTMLResponse(f'''<!doctype html><html><head><meta name="viewport" content="width=device-width"><title>{quote.quotation_number}</title><style>body{{font-family:system-ui;background:#f4f7fb;color:#17233a;padding:40px}}main{{max-width:680px;margin:auto;background:white;padding:32px;border-radius:14px;box-shadow:0 10px 30px #0f172a18}}h1{{margin:0 0 8px}}.meta{{color:#64748b}}.total{{font-size:28px;font-weight:800;margin:28px 0}}form{{margin:12px 0}}button{{border:0;border-radius:8px;padding:12px 18px;color:white;font-weight:700;cursor:pointer}}.accept{{background:#16a34a}}.reject{{background:#dc2626}}textarea{{display:block;width:100%;box-sizing:border-box;padding:10px;margin-bottom:8px;border:1px solid #cbd5e1;border-radius:7px}}</style></head><body><main><p class="meta">GLOBESCTIVE EXHIBITION</p><h1>{quote.quotation_number}</h1><p>{client.company_name if client else ''}</p><p class="total">{quote.currency} {float(quote.amount):,.2f}</p><p>{state}</p>{buttons}</main></body></html>''')
@@ -292,16 +414,19 @@ def response_page(raw_token:str,db:Session=Depends(get_db)):
 def client_decision(raw_token:str,decision:str,comments:str|None=Form(None),db:Session=Depends(get_db)):
     if decision not in {"accept","reject"}: raise HTTPException(status_code=404,detail="Unknown decision")
     token=response_token(db,raw_token);quote=db.query(ClientQuotation).filter_by(id=token.quotation_id).first();actor=db.query(User).filter_by(id=quote.sales_executive_id).first()
-    if token.used_at or quote.status!="Sent": raise HTTPException(status_code=409,detail="This quotation has already been answered")
+    if token.used_at or quote.status not in {"Sent","Negotiation"}: raise HTTPException(status_code=409,detail="This quotation has already been answered")
     if token.expires_at<datetime.utcnow() or not quote.expiry_date or quote.expiry_date<date.today(): quote.status="Expired";history(db,quote,actor,"Expired","Client response link expired");db.commit();raise HTTPException(status_code=409,detail="This quotation has expired")
     token.used_at=datetime.utcnow();token.decision=decision.title()
-    if decision=="reject": quote.status="Rejected";quote.rejected_at=datetime.utcnow();history(db,quote,actor,"Rejected",f"Client rejected quotation{': '+comments if comments else ''}")
-    else: quote.status="Accepted";quote.accepted_at=datetime.utcnow();history(db,quote,actor,"Accepted","Accepted by client through secure email link");convert_accepted_quote(db,quote,actor)
+    if decision=="reject": quote.status="Rejected";quote.rejected_at=datetime.utcnow();history(db,quote,actor,"Rejected",f"Client rejected quotation{': '+comments if comments else ''}");sync_design_lead(db,quote,"Rejected")
+    else: quote.status="Accepted";quote.accepted_at=datetime.utcnow();history(db,quote,actor,"Accepted","Accepted by client through secure email link");sync_design_lead(db,quote,"Accepted");convert_accepted_quote(db,quote,actor)
     db.commit();return HTMLResponse(f"<html><body style='font-family:system-ui;text-align:center;padding:60px'><h1>Quotation {token.decision}</h1><p>{quote.quotation_number} is now <strong>{quote.status}</strong>.</p><p>You may close this page.</p></body></html>")
 
 
 def pdf_bytes(db,quote):
-    data=serialize(db,quote,True);lines=["GLOBESCTIVE EXHIBITION","PROFESSIONAL QUOTATION",f"Quote: {data['quote_number']}  Revision: {data['revision_number']}",f"Client: {data['client']}",f"Exhibition: {data['exhibition'] or '-'}  Booth: {data['booth'] or '-'}",f"Issue: {data['issue_date']}  Expiry: {data['expiry_date']}",""]
+    data=serialize(db,quote,True);lines=["GLOBESCTIVE EXHIBITION","PROFESSIONAL QUOTATION",f"Quotation No.: {data['quote_number']}  Revision: {data['revision_number']}",f"Company: {data['company_name']}",f"Client: {data['client_contact'] or '-'}  Client ID: {data['client_code'] or '-'}"]
+    if data["client_type"]=="Design Client": lines += [f"Design Lead: {data['originating_lead_id'] or '-'}  Approved Design: {data['design_request_code'] or '-'}",f"Design details: {data['booth_details'] or '-'}"]
+    else: lines.append(f"Exhibition: {data['exhibition'] or '-'}  Booth: {data['booth_details'] or data['booth'] or '-'}")
+    lines += [f"Manpower: {data['manpower_details'] or '-'}",f"Transportation: {data['transportation_details'] or '-'}",f"Issue: {data['issue_date']}  Expiry: {data['expiry_date']}",""]
     for item in data["line_items"]: lines.append(f"{item['service']} | {item['quantity']} {item['unit']} x {item['unit_price']:.2f} | {item['line_total']:.2f}")
     lines += ["",f"Subtotal: {data['subtotal']:.2f}",f"GST: {data['gst_amount']:.2f}",f"Discount: {data['discount']:.2f}",f"TOTAL {data['currency']}: {data['total_amount']:.2f}",f"Notes: {data['notes'] or '-'}"]
     content="BT /F1 11 Tf 50 790 Td 14 TL "+" ".join(f"({str(line).replace('\\','\\\\').replace('(','\\(').replace(')','\\)')}) Tj T*" for line in lines)+" ET";objects=["<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Kids [3 0 R] /Count 1 >>","<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",f"<< /Length {len(content.encode())} >>\nstream\n{content}\nendstream","<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]

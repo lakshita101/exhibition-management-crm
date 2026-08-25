@@ -6,9 +6,9 @@ import LeadWorkflow from './LeadWorkflow';
 
 const API = 'http://localhost:8000/api/leads';
 const sources = ['Website', 'Walk-in', 'Referral', 'LinkedIn', 'Facebook', 'Instagram', 'Email Campaign', 'Telephone', 'Trade Show', 'Existing Client'];
-const statuses = ['New', 'Assigned', 'Contacted', 'Follow-up', 'Meeting Scheduled', 'Proposal Sent', 'Negotiation', 'Won', 'Lost'];
+const statuses = ['New', 'Assigned', 'Contacted', 'Follow-up', 'Meeting Scheduled', 'Design Request', 'Design Approved', 'Negotiation', 'Won', 'Lost'];
 const filterStatuses = [...statuses, 'Converted'];
-const nextStatuses = { New: ['Assigned', 'Lost'], Assigned: ['Contacted', 'Lost'], Contacted: ['Follow-up', 'Lost'], 'Follow-up': ['Meeting Scheduled', 'Lost'], 'Meeting Scheduled': ['Proposal Sent', 'Lost'], 'Proposal Sent': ['Negotiation', 'Lost'], Negotiation: ['Won', 'Lost'], Active: ['Contacted', 'Follow-up', 'Lost'], Won: [], Lost: [] };
+const nextStatuses = { New: ['Assigned', 'Lost'], Assigned: ['Contacted', 'Lost'], Contacted: ['Follow-up', 'Meeting Scheduled', 'Lost'], 'Follow-up': ['Meeting Scheduled', 'Lost'], 'Meeting Scheduled': ['Lost'], 'Design Request': ['Lost'], 'Design Approved': ['Negotiation', 'Lost'], Negotiation: ['Won', 'Lost'], Active: ['Contacted', 'Follow-up', 'Lost'], Won: [], Lost: [] };
 const priorities = ['Low', 'Medium', 'High', 'Urgent'];
 const initialForm = { company_name: '', contact_person: '', email: '', mobile_number: '', country: '', city: '', industry: '', lead_source: 'Website', assigned_executive_id: '', priority: 'Medium', status: 'New', expected_revenue: '', follow_up_date: '', notes: '', exhibition: '' };
 const money = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
@@ -36,6 +36,7 @@ export default function LeadManagement({ user }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  const [locationApi, setLocationApi] = useState(null);
   const config = useCallback(() => ({ headers: { Authorization: `Bearer ${localStorage.getItem('token') || sessionStorage.getItem('token')}` } }), []);
 
   const load = useCallback(async () => {
@@ -53,6 +54,12 @@ export default function LeadManagement({ user }) {
     const liveRefresh = window.setInterval(load, 3000);
     return () => { window.clearTimeout(initialLoad); window.clearInterval(liveRefresh); };
   }, [load]);
+
+  useEffect(() => {
+    let active = true;
+    import('country-state-city').then((module) => { if (active) setLocationApi(module); });
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     const timer = window.setTimeout(async () => {
@@ -106,7 +113,7 @@ export default function LeadManagement({ user }) {
     await axios.post(`${API}/${lead.id}/${lead.is_archived ? 'restore' : 'archive'}`, {}, config()); load();
   };
 
-  return <AssignmentContext.Provider value={{ executives, value: form.assigned_executive_id, setValue: (value) => setForm({ ...form, assigned_executive_id: value }) }}><section className="lead-module">
+  return <AssignmentContext.Provider value={{ executives, value: form.assigned_executive_id, setValue: (value) => setForm({ ...form, assigned_executive_id: value }), form, setForm, locationApi }}><section className="lead-module">
     <div className="lead-top"><div><p>LEAD MANAGEMENT</p><h2>My assigned leads</h2></div><div className="lead-top-actions"><label className="import-button"><FileSpreadsheet size={17}/> Import Excel<input type="file" accept=".xlsx" onChange={importExcel}/></label><button className="export-button" onClick={exportExcel}><Download size={17}/> Export Excel</button><button onClick={openCreate}><Plus size={17} /> Create lead</button></div></div>
     {reminders.length > 0 && <button className="reminder-strip" onClick={() => setShowReminders(true)}><CalendarClock size={19} /><strong>{reminders.filter((item) => item.overdue).length} overdue</strong><span>{reminders.length} open follow-up reminders</span><small>View reminders →</small></button>}
     {message && <div className="lead-message success">{message}</div>}{error && <div className="lead-message error">{error}</div>}{importErrors.length>0&&<div className="import-errors"><strong>Rows that need attention</strong>{importErrors.map((item)=><p key={`${item.row}-${String(item.error)}`}>Row {item.row}: {typeof item.error==='string'?item.error:JSON.stringify(item.error)}</p>)}</div>}
@@ -121,6 +128,16 @@ export default function LeadManagement({ user }) {
 function Field({ label, wide, children }) {
   const assignment = useContext(AssignmentContext);
   if (label === 'Exhibition *') return null;
+  if (label === 'Country *') {
+    const countries = assignment.locationApi?.Country?.getAllCountries?.() || [];
+    return <label><span>{label}</span><select required value={assignment.form.country} onChange={(event)=>assignment.setForm({...assignment.form,country:event.target.value,city:''})}><option value="">Select country</option>{countries.map((item)=><option key={item.isoCode} value={item.name}>{item.name}</option>)}</select></label>;
+  }
+  if (label === 'City *') {
+    const countries = assignment.locationApi?.Country?.getAllCountries?.() || [];
+    const country = countries.find((item)=>item.name===assignment.form.country);
+    const cities = country ? [...new Set(assignment.locationApi.State.getStatesOfCountry(country.isoCode).flatMap((state)=>assignment.locationApi.City.getCitiesOfState(country.isoCode,state.isoCode).map((city)=>city.name)))].sort() : [];
+    return <label><span>{label}</span><select required disabled={!country} value={assignment.form.city} onChange={(event)=>assignment.setForm({...assignment.form,city:event.target.value})}><option value="">{country?'Select city':'Select country first'}</option>{cities.map((city)=><option key={city}>{city}</option>)}</select></label>;
+  }
   if (label === 'Assigned Executive *') return <label><span>{label}</span><select value={assignment.value} onChange={(event) => assignment.setValue(event.target.value)}><option value="">Not assigned</option>{assignment.executives.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>;
   return <label className={wide ? 'wide' : ''}><span>{label}</span>{children}</label>;
 }
