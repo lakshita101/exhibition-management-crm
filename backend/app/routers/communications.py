@@ -21,6 +21,7 @@ from app.database import get_db
 from app.dependencies import get_current_user, require_role
 from app.models import (BusinessDocument, Client, CommunicationDeliveryLog,
                         DocumentVersion, Invoice, OutboundCommunication, SecureDocumentLink, SystemTemplate, User)
+from app.settings_service import smtp_settings, whatsapp_settings
 
 router = APIRouter(prefix="/api/communications", tags=["Communication Management"])
 public_router = APIRouter(prefix="/api/shared-documents", tags=["Secure Document Sharing"])
@@ -73,10 +74,10 @@ def allowed_types(user):
     return {"Email": EMAIL_TYPES, "WhatsApp": WHATSAPP_TYPES}
 
 
-def normalize_whatsapp_recipient(value):
+def normalize_whatsapp_recipient(value, default_country_code=None):
     recipient=re.sub(r"\D","",value or "")
     if recipient.startswith("00"): recipient=recipient[2:]
-    default_country_code=re.sub(r"\D","",os.getenv("WHATSAPP_DEFAULT_COUNTRY_CODE",""))
+    default_country_code=re.sub(r"\D","",default_country_code if default_country_code is not None else os.getenv("WHATSAPP_DEFAULT_COUNTRY_CODE",""))
     if len(recipient)==10 and default_country_code: recipient=f"{default_country_code}{recipient}"
     if not 8<=len(recipient)<=15:
         raise ValueError("WhatsApp number must contain 8 to 15 digits and include the country code")
@@ -128,7 +129,7 @@ def email_pdf_attachment(db, row):
 
 
 def send_email(db, row):
-    host=os.getenv("SMTP_HOST");sender=os.getenv("SMTP_FROM_EMAIL") or os.getenv("SMTP_USERNAME")
+    config=smtp_settings(db);host=config["host"];sender=config["sender"]
     if not host or not sender: raise RuntimeError("SMTP is not configured")
     message=EmailMessage();message["From"]=sender;message["To"]=row.recipient_address;message["Subject"]=row.subject or row.message_type;message.set_content(row.body)
     attachment,name=email_pdf_attachment(db,row)
@@ -136,14 +137,14 @@ def send_email(db, row):
     if row.message_type=="Meeting Invitation" and row.event_start_at:
         end=row.event_end_at or row.event_start_at+timedelta(hours=1);ics=f"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:{row.communication_code}@globesctive\r\nDTSTART:{row.event_start_at.strftime('%Y%m%dT%H%M%SZ')}\r\nDTEND:{end.strftime('%Y%m%dT%H%M%SZ')}\r\nSUMMARY:{row.subject or 'Meeting'}\r\nDESCRIPTION:{row.body.replace(chr(10),' ')}\r\nEND:VEVENT\r\nEND:VCALENDAR"
         message.add_attachment(ics.encode(),maintype="text",subtype="calendar",filename="meeting.ics")
-    use_ssl=os.getenv("SMTP_USE_SSL","false").lower()=="true";client=smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
-    with client(host,int(os.getenv("SMTP_PORT","587")),timeout=20) as server:
-        if not use_ssl and os.getenv("SMTP_USE_TLS","true").lower()=="true":server.starttls()
-        if os.getenv("SMTP_USERNAME"):server.login(os.getenv("SMTP_USERNAME"),os.getenv("SMTP_PASSWORD") or "")
+    use_ssl=config["use_ssl"];client=smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
+    with client(host,config["port"],timeout=20) as server:
+        if not use_ssl and config["use_tls"]:server.starttls()
+        if config["username"]:server.login(config["username"],config["password"] or "")
         server.send_message(message)
 
 
-def upload_whatsapp_media(db,row,phone_id,token):
+def upload_whatsapp_media(db,row,phone_id,token,version_name=None):
     document=db.query(BusinessDocument).filter_by(id=row.document_id,is_archived=False).first()
     version=db.query(DocumentVersion).filter_by(document_id=document.id,version_number=document.current_version).first() if document else None
     path=DOCUMENT_STORAGE/(version.stored_name if version else "")
@@ -154,7 +155,7 @@ def upload_whatsapp_media(db,row,phone_id,token):
         parts.extend([f"--{boundary}\r\n".encode(),f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode(),str(value).encode(),b"\r\n"])
     field("messaging_product","whatsapp")
     parts.extend([f"--{boundary}\r\n".encode(),f'Content-Disposition: form-data; name="file"; filename="{version.original_name}"\r\n'.encode(),f"Content-Type: {version.content_type}\r\n\r\n".encode(),path.read_bytes(),b"\r\n",f"--{boundary}--\r\n".encode()])
-    version_name=os.getenv("WHATSAPP_GRAPH_VERSION","v25.0")
+    version_name=version_name or os.getenv("WHATSAPP_GRAPH_VERSION","v25.0")
     request=urllib.request.Request(f"https://graph.facebook.com/{version_name}/{phone_id}/media",data=b"".join(parts),method="POST",headers={"Authorization":f"Bearer {token}","Content-Type":f"multipart/form-data; boundary={boundary}"})
     try:
         with urllib.request.urlopen(request,timeout=30) as response:
@@ -171,12 +172,12 @@ def upload_whatsapp_media(db,row,phone_id,token):
 
 
 def send_whatsapp(db,row):
-    phone_id=os.getenv("WHATSAPP_PHONE_NUMBER_ID");token=os.getenv("WHATSAPP_ACCESS_TOKEN")
+    config=whatsapp_settings(db);phone_id=config["phone_id"];token=config["access_token"]
     if not phone_id or not token: raise RuntimeError("WhatsApp Cloud API is not configured")
-    url=os.getenv("WHATSAPP_API_URL",f"https://graph.facebook.com/v21.0/{phone_id}/messages")
-    recipient=normalize_whatsapp_recipient(row.recipient_address)
+    url=config["api_url"] or f"https://graph.facebook.com/{config['graph_version']}/{phone_id}/messages"
+    recipient=normalize_whatsapp_recipient(row.recipient_address,config["default_country_code"])
     media_id=media_version=None
-    if getattr(row,"document_id",None): media_id,media_version=upload_whatsapp_media(db,row,phone_id,token)
+    if getattr(row,"document_id",None): media_id,media_version=upload_whatsapp_media(db,row,phone_id,token,config["graph_version"])
     if media_id:
         media_type="image" if media_version.content_type.startswith("image/") else "document"
         media={"id":media_id,"caption":row.body or ""}
@@ -223,7 +224,8 @@ def options(user:User=Depends(require_role(ROLES)),db:Session=Depends(get_db)):
     if user.role.name=="Sales Executive":clients=clients.filter(Client.assigned_to==user.id)
     public_url=os.getenv("PUBLIC_API_URL","")
     webhook_configured=bool(os.getenv("WHATSAPP_WEBHOOK_VERIFY_TOKEN") and public_url.startswith("https://") and "localhost" not in public_url)
-    return {"types":allowed_types(user),"statuses":STATUSES,"whatsapp_available":bool(os.getenv("WHATSAPP_PHONE_NUMBER_ID") and os.getenv("WHATSAPP_ACCESS_TOKEN")),
+    whatsapp=whatsapp_settings(db)
+    return {"types":allowed_types(user),"statuses":STATUSES,"whatsapp_available":bool(whatsapp["phone_id"] and whatsapp["access_token"]),
             "whatsapp_webhook_configured":webhook_configured,
             "whatsapp_webhook_url":f"{public_url.rstrip('/')}/api/communications/webhooks/whatsapp" if public_url else None,
             "clients":[{"id":x.id,"name":x.company_name,"email":x.email,"phone":x.phone} for x in clients.order_by(Client.company_name).all()],

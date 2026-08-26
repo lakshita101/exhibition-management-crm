@@ -187,9 +187,15 @@ def setting_value(db: Session, key: str, default=None):
 @router.get("/public/branding")
 def public_branding(db: Session = Depends(get_db)):
     return response({"company_name": setting_value(db, "company.name", "Globesctive CRM"),
+                     "company_address": setting_value(db, "company.address", ""),
                      "primary_color": setting_value(db, "branding.primary_color", "#2563eb"),
                      "logo_url": setting_value(db, "branding.logo_url", None),
-                     "enabled_modules": setting_value(db, "modules.enabled", [])})
+                     "enabled_modules": setting_value(db, "modules.enabled", []),
+                     "gst_rate": setting_value(db, "tax.gst_rate", 18),
+                     "currency": setting_value(db, "finance.currency", "INR"),
+                     "timezone": setting_value(db, "regional.timezone", "Asia/Kolkata"),
+                     "date_format": setting_value(db, "regional.date_format", "DD/MM/YYYY"),
+                     "default_page_size": setting_value(db, "preferences.default_page_size", 25)})
 
 
 BRANDING_DIR = Path(__file__).resolve().parents[2] / "branding_uploads"
@@ -454,7 +460,7 @@ def kpis(
         q = db.query(Invoice).join(Client, Invoice.client_id == Client.id).filter(Invoice.issued_at >= s, Invoice.issued_at < e, Invoice.status != "Cancelled")
         q = apply_invoice_scope(q)
         if client_id: q = q.filter(Invoice.client_id == client_id)
-        if country: q = q.filter(Client.country == country)
+        if country: q = q.filter(func.lower(func.trim(Client.country)) == country.strip().lower())
         if exhibition_id:
             exhibition = db.query(Exhibition).filter_by(id=exhibition_id).first()
             q = q.filter(Invoice.exhibition == (exhibition.name if exhibition else "__none__"))
@@ -473,13 +479,13 @@ def kpis(
     record_scope_ids = executive_scope_ids if executive_scope_ids is not None else department_user_ids
     if record_scope_ids is not None:
         leads = leads.filter(Lead.assigned_to.in_(record_scope_ids)) if record_scope_ids else leads.filter(False)
-    if country: leads = leads.filter(Lead.country == country)
+    if country: leads = leads.filter(func.lower(func.trim(Lead.country)) == country.strip().lower())
     lead_rows = leads.all(); converted = sum(x.status == "Converted" for x in lead_rows); lost = sum(x.status == "Lost" for x in lead_rows)
 
     clients = db.query(Client).filter(Client.is_archived.is_(False))
     if record_scope_ids is not None:
         clients = clients.filter(Client.assigned_to.in_(record_scope_ids)) if record_scope_ids else clients.filter(False)
-    if country: clients = clients.filter(Client.country == country)
+    if country: clients = clients.filter(func.lower(func.trim(Client.country)) == country.strip().lower())
     client_rows = clients.all()
 
     booths = db.query(Booth).filter(Booth.is_archived.is_(False))
@@ -534,7 +540,7 @@ def kpis(
     all_groups["design"] = {
         "total_requests": len(design_rows),
         "new_requests": sum(x.status == "New Request" for x in design_rows),
-        "in_progress_requests": sum(x.status in {"Brief Received", "Assigned", "Concept Design", "Internal Review", "Production Drawing"} for x in design_rows),
+        "in_progress_requests": sum(x.status in {"Brief Received", "Assigned", "Concept Design", "Internal Review"} for x in design_rows),
         "client_review_requests": sum(x.status == "Client Review" for x in design_rows),
         "revision_requests": sum(x.status == "Revision" for x in design_rows),
         "approved_requests": sum(bool(x.approved_at) for x in design_rows),
@@ -580,7 +586,7 @@ def kpi_options(current_user: User = Depends(get_current_user), db: Session = De
     exhibitions = db.query(Exhibition).filter(Exhibition.is_archived.is_(False)).order_by(Exhibition.name).all()
     available_filters = {
         "Finance Team": [],
-        "Design Team": ["exhibition_id"],
+        "Design Team": [],
         "Sales Executive": ["exhibition_id", "client_id", "country"],
         "Sales Manager": ["exhibition_id", "sales_executive_id", "department", "client_id", "country"],
         "Managing Director": ["exhibition_id", "sales_executive_id", "department", "client_id", "country"],

@@ -1,0 +1,22 @@
+.design-task-files {
+  grid-column: 1 / -1;
+  display: grid !important;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid #e2e8f0;
+}
+.design-task-files > div {
+  display: flex !important;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 8px;
+  background: #fff;
+}
+.design-task-files > div > span { display: grid; margin-right: auto; font-weight: 700; }
+.design-task-files small { color: #64748b; font-weight: 400; }
+.design-task-files button { width: auto; padding: 7px 10px; }
+.design-task-files p { margin: 0; color: #64748b; }
+.design-task-upload { border: 1px dashed #cbd5e1; }
+.design-task-upload .file-button { flex: 1; }

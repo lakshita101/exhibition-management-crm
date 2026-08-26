@@ -22,12 +22,14 @@ from app.dependencies import get_current_user
 from app.models import (
     BusinessDocument, Client, DesignFeedback, DesignRequest, DesignReviewToken,
     DesignStageHistory, DesignTask, DesignVersion, DocumentAuditLog,
-    DocumentVersion, Exhibition, Lead, LeadActivity, ProductionHandover, User,
+    DocumentVersion, Exhibition, Lead, LeadActivity, User,
 )
+from app.settings_service import smtp_settings
 router = APIRouter(prefix="/api/designs", tags=["Design Team"])
 public_router = APIRouter(prefix="/api/design-review", tags=["Design Client Review"])
-STAGES = ["New Request", "Brief Received", "Assigned", "Concept Design", "Internal Review", "Client Review", "Revision", "Client Approval", "Production Drawing", "Production"]
+STAGES = ["New Request", "Brief Received", "Assigned", "Concept Design", "Internal Review", "Client Review", "Revision", "Client Approval"]
 FILE_TYPES = ["3D Render", "2D Layout", "Floor Plan", "Elevation", "Electrical Drawing", "Production Drawing", "Material Specification", "Artwork", "PDF", "Client Reference Image"]
+DESIGN_TASK_TYPES = ["3D Render", "2D Layout", "Floor Plan", "Electrical Drawing", "Artwork", "Elevation", "Production Drawing", "Material Specification", "Other"]
 EXTENSIONS = {".pdf", ".docx", ".xlsx", ".jpg", ".jpeg", ".png", ".zip"}
 MIME_TYPES = {".pdf":"application/pdf", ".docx":"application/vnd.openxmlformats-officedocument.wordprocessingml.document", ".xlsx":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".jpg":"image/jpeg", ".jpeg":"image/jpeg", ".png":"image/png", ".zip":"application/zip"}
 STORAGE = Path(__file__).resolve().parents[2] / "document_storage"
@@ -75,15 +77,6 @@ class TaskStatusPayload(BaseModel):
     status: Literal["Pending", "In Progress", "Completed"]
 
 
-class HandoverPayload(BaseModel):
-    material_specifications: str = Field(min_length=1)
-    branding_artwork: str | None = None
-    electrical_requirements: str | None = None
-    furniture_requirements: str | None = None
-    fabrication_requirements: str | None = None
-    installation_requirements: str | None = None
-
-
 class DesignRequestCreate(BaseModel):
     exhibition_id: int | None = None
     requirements: str | None = None
@@ -99,7 +92,11 @@ def scoped_query(db: Session, user: User):
     if role_name(user) in {"Administrator", "Sales Manager", "Managing Director"}:
         return query
     if role_name(user) == "Design Team":
-        return query.filter(or_(DesignRequest.assigned_designer_id == user.id, DesignRequest.assigned_designer_id.is_(None)))
+        assigned_subtask = db.query(DesignTask.id).filter(
+            DesignTask.design_request_id == DesignRequest.id,
+            DesignTask.assigned_to == user.id,
+        ).exists()
+        return query.filter(or_(DesignRequest.assigned_designer_id == user.id, DesignRequest.assigned_designer_id.is_(None), assigned_subtask))
     if role_name(user) == "Sales Executive":
         return query.filter(DesignRequest.sales_executive_id == user.id)
     return query.filter(False)
@@ -167,9 +164,12 @@ def design_file(db, version):
     return design_files(db, version)[0]
 
 
-def send_design_review_email(recipient, company_name, request_code, version_number, review_url, file, path=None):
-    host = os.getenv("SMTP_HOST")
-    sender = os.getenv("SMTP_FROM_EMAIL") or os.getenv("SMTP_USERNAME")
+def send_design_review_email(recipient, company_name, request_code, version_number, review_url, file, path=None, config=None):
+    config = config or {"host":os.getenv("SMTP_HOST"),"sender":os.getenv("SMTP_FROM_EMAIL") or os.getenv("SMTP_USERNAME"),
+        "port":int(os.getenv("SMTP_PORT","587")),"username":os.getenv("SMTP_USERNAME"),"password":os.getenv("SMTP_PASSWORD"),
+        "use_ssl":os.getenv("SMTP_USE_SSL","false").lower()=="true","use_tls":os.getenv("SMTP_USE_TLS","true").lower()=="true"}
+    host = config["host"]
+    sender = config["sender"]
     if not host or not sender:
         raise RuntimeError("Email is not configured. Ask an administrator to configure SMTP in Settings.")
     message = EmailMessage()
@@ -185,12 +185,12 @@ def send_design_review_email(recipient, company_name, request_code, version_numb
     for attachment, attachment_path in attachments:
         maintype, subtype = (attachment.content_type or "application/octet-stream").split("/", 1)
         message.add_attachment(attachment_path.read_bytes(), maintype=maintype, subtype=subtype, filename=attachment.original_name)
-    port = int(os.getenv("SMTP_PORT", "587"))
-    username, password = os.getenv("SMTP_USERNAME"), os.getenv("SMTP_PASSWORD")
-    use_ssl = os.getenv("SMTP_USE_SSL", "false").lower() == "true"
+    port = config["port"]
+    username, password = config["username"], config["password"]
+    use_ssl = config["use_ssl"]
     smtp_class = smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
     with smtp_class(host, port, timeout=20) as smtp:
-        if not use_ssl and os.getenv("SMTP_USE_TLS", "true").lower() == "true":
+        if not use_ssl and config["use_tls"]:
             smtp.starttls()
         if username:
             smtp.login(username, password or "")
@@ -246,6 +246,23 @@ def serialize_version(db, version):
         "uploaded_by":version.uploader.name, "created_at":version.created_at}
 
 
+def serialize_task_files(db, task):
+    files = []
+    documents = db.query(BusinessDocument).filter_by(
+        related_module="Design Task", related_record_id=task.id, is_archived=False
+    ).order_by(BusinessDocument.created_at).all()
+    for document in documents:
+        current = db.query(DocumentVersion).filter_by(
+            document_id=document.id, version_number=document.current_version
+        ).first()
+        if current:
+            files.append({"document_id":document.id, "filename":current.original_name,
+                "content_type":current.content_type, "size_bytes":current.size_bytes,
+                "can_preview":current.extension in {".pdf", ".jpg", ".jpeg", ".png"},
+                "uploaded_by":current.uploader.name, "created_at":current.created_at})
+    return files
+
+
 def serialize(db, row, detail=False):
     booth, exhibition = row.booth, row.exhibition
     result = {"id":row.id, "request_id":row.request_code, "status":row.status, "current_stage":row.current_stage,
@@ -264,9 +281,11 @@ def serialize(db, row, detail=False):
         result["stages"] = [{"id":x.id,"stage":x.stage,"status":x.status,"responsible":x.responsible_user.name if x.responsible_user else "System","deadline":x.deadline,"notes":x.notes,"completed_at":x.completed_at,"created_at":x.created_at} for x in db.query(DesignStageHistory).filter_by(design_request_id=row.id).order_by(DesignStageHistory.id).all()]
         result["versions"] = [serialize_version(db,x) for x in db.query(DesignVersion).filter_by(design_request_id=row.id).order_by(DesignVersion.version_number.desc()).all()]
         result["feedback"] = [{"id":x.id,"version_id":x.design_version_id,"feedback":x.feedback,"type":x.feedback_type,"created_by":x.creator.name,"created_at":x.created_at} for x in db.query(DesignFeedback).filter_by(design_request_id=row.id).order_by(DesignFeedback.created_at.desc()).all()]
-        result["tasks"] = [{"id":x.id,"task_id":x.task_code,"title":x.title,"description":x.description,"assigned_to":x.assigned_to,"assignee":x.assignee.name,"deadline":x.deadline,"status":x.status,"completed_at":x.completed_at} for x in db.query(DesignTask).filter_by(design_request_id=row.id).order_by(DesignTask.deadline).all()]
-        handover = db.query(ProductionHandover).filter_by(design_request_id=row.id).first()
-        result["handover"] = {"handover_id":handover.handover_code,"approved_dimensions":handover.approved_dimensions,"handed_over_at":handover.handed_over_at} if handover else None
+        tasks = db.query(DesignTask).filter_by(design_request_id=row.id).order_by(DesignTask.deadline).all()
+        result["tasks"] = [{"id":x.id,"task_id":x.task_code,"title":x.title,"description":x.description,"assigned_to":x.assigned_to,"assignee":x.assignee.name,"deadline":x.deadline,"status":x.status,"completed_at":x.completed_at,"files":serialize_task_files(db,x)} for x in tasks]
+        completed_tasks = sum(x.status == "Completed" for x in tasks)
+        result["task_progress"] = {"total":len(tasks),"completed":completed_tasks,"open":len(tasks)-completed_tasks,
+            "percent":round(completed_tasks * 100 / len(tasks)) if tasks else 100}
     return result
 
 
@@ -274,7 +293,7 @@ def serialize(db, row, detail=False):
 def options(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     if role_name(user) not in {"Administrator","Sales Manager","Sales Executive","Design Team","Managing Director"}: raise HTTPException(403,"Design module access denied")
     designers = db.query(User).filter(User.is_active.is_(True), User.role.has(name="Design Team")).order_by(User.name).all()
-    return {"stages":STAGES,"file_types":FILE_TYPES,"designers":[{"id":x.id,"name":x.name,"email":x.email} for x in designers]}
+    return {"stages":STAGES,"file_types":FILE_TYPES,"task_types":DESIGN_TASK_TYPES,"designers":[{"id":x.id,"name":x.name,"email":x.email} for x in designers]}
 
 
 @router.get("/dashboard")
@@ -283,7 +302,7 @@ def dashboard(user: User = Depends(get_current_user), db: Session = Depends(get_
     completed=[x for x in rows if x.approved_at]
     turnaround=[(x.approved_at-x.created_at).total_seconds()/86400 for x in completed]
     workload=db.query(User.name,func.count(DesignRequest.id)).join(DesignRequest,DesignRequest.assigned_designer_id==User.id).filter(User.role.has(name="Design Team"),DesignRequest.status!="Production").group_by(User.id).all()
-    return {"total":len(rows),"new":sum(x.status=="New Request" for x in rows),"in_progress":sum(x.status in {"Brief Received","Assigned","Concept Design","Internal Review","Production Drawing"} for x in rows),"awaiting_client_approval":sum(x.status=="Client Review" for x in rows),"revisions":sum(x.status=="Revision" for x in rows),"approved":len(completed),"overdue":sum(bool(x.required_delivery_date and x.required_delivery_date<today and not x.approved_at) for x in rows),"due_today":sum(x.required_delivery_date==today and not x.approved_at for x in rows),"designer_workload":[{"designer":name,"open_requests":count} for name,count in workload],"average_turnaround_days":round(sum(turnaround)/len(turnaround),1) if turnaround else None}
+    return {"total":len(rows),"new":sum(x.status=="New Request" for x in rows),"in_progress":sum(x.status in {"Brief Received","Assigned","Concept Design","Internal Review"} for x in rows),"awaiting_client_approval":sum(x.status=="Client Review" for x in rows),"revisions":sum(x.status=="Revision" for x in rows),"approved":len(completed),"overdue":sum(bool(x.required_delivery_date and x.required_delivery_date<today and not x.approved_at) for x in rows),"due_today":sum(x.required_delivery_date==today and not x.approved_at for x in rows),"designer_workload":[{"designer":name,"open_requests":count} for name,count in workload],"average_turnaround_days":round(sum(turnaround)/len(turnaround),1) if turnaround else None}
 
 
 @router.get("")
@@ -337,7 +356,6 @@ def create_from_lead(lead_id: int, payload: DesignRequestCreate,
         notify(db, designer.id, row, f"New design request: {client.company_name}", "A new design request is ready for brief and assignment.", f"design-lead-created:{row.id}:{designer.id}")
     db.commit(); db.refresh(row)
     return serialize(db,row,True)
-
 
 @router.get("/{request_id}")
 def detail(request_id:int,user:User=Depends(get_current_user),db:Session=Depends(get_db)): return serialize(db,get_request(db,request_id,user),True)
@@ -453,7 +471,28 @@ def internal_review(request_id:int,payload:FeedbackPayload,user:User=Depends(get
     row=get_request(db,request_id,user);ensure_modify(row,user)
     if row.assigned_designer_id!=user.id and role_name(user)!="Administrator": raise HTTPException(403,"Only the assigned designer can complete internal review")
     if row.current_stage not in {"Concept Design","Revision"}: raise HTTPException(409,"Internal review follows a newly uploaded concept or revision")
+    open_tasks=db.query(DesignTask).filter(DesignTask.design_request_id==row.id,DesignTask.status!="Completed").all()
+    if open_tasks:
+        names=", ".join(task.title for task in open_tasks[:4])
+        suffix="…" if len(open_tasks)>4 else ""
+        raise HTTPException(409,f"Complete all design tasks before Internal Review. Open: {names}{suffix}")
+    tasks=db.query(DesignTask).filter_by(design_request_id=row.id).all()
+    task_documents=[]
+    for task in tasks:
+        documents=db.query(BusinessDocument).filter_by(related_module="Design Task",related_record_id=task.id,is_archived=False).all()
+        if not documents: raise HTTPException(409,f"{task.title} has no uploaded deliverable")
+        task_documents.extend(documents)
     version=db.query(DesignVersion).filter_by(design_request_id=row.id).order_by(DesignVersion.version_number.desc()).first()
+    if tasks:
+        document_ids=[document.id for document in task_documents]
+        existing_ids=version_document_ids(version) if version else []
+        if set(existing_ids)!=set(document_ids):
+            number=(version.version_number+1) if version else 1
+            version=DesignVersion(design_request_id=row.id,version_number=number,
+                label=f"V{number} - Combined task deliverables",
+                document_id=document_ids[0],extra_document_ids=json.dumps(document_ids[1:]),
+                status="Draft",uploaded_by=user.id)
+            db.add(version);db.flush()
     if not version: raise HTTPException(409,"Upload a concept before internal review")
     version.status="Internally Reviewed";add_stage(db,row,"Internal Review",user,notes=payload.feedback)
     db.commit();return serialize(db,row,True)
@@ -468,7 +507,8 @@ def send_client(request_id:int,background_tasks:BackgroundTasks,user:User=Depend
     if not version or version.status!="Internally Reviewed": raise HTTPException(409,"Complete internal review before sending the design to the client")
     if not row.client.email: raise HTTPException(422,"Add the client's email address before sending the design for review")
     files=design_files(db,version)
-    if not os.getenv("SMTP_HOST") or not (os.getenv("SMTP_FROM_EMAIL") or os.getenv("SMTP_USERNAME")):
+    email_config=smtp_settings(db)
+    if not email_config["host"] or not email_config["sender"]:
         raise HTTPException(502,"Design email delivery failed: Email is not configured. Ask an administrator to configure SMTP in Settings.")
     raw_token=secrets.token_urlsafe(32)
     token=DesignReviewToken(design_request_id=row.id,design_version_id=version.id,
@@ -485,7 +525,7 @@ def send_client(request_id:int,background_tasks:BackgroundTasks,user:User=Depend
     notify(db,row.sales_executive_id,row,f"Design sent for review: {row.client.company_name}",f"Design V{version.version_number} was emailed to {row.client.email}.",f"design-client-review:{version.id}")
     recipient,company,request_code,version_number=row.client.email,row.client.company_name,row.request_code,version.version_number
     db.commit()
-    background_tasks.add_task(send_design_review_email,recipient,company,request_code,version_number,review_url,files)
+    background_tasks.add_task(send_design_review_email,recipient,company,request_code,version_number,review_url,files,None,email_config)
     result=serialize(db,row,True);result["message"]=f"Design review email queued for {recipient}";return result
 
 
@@ -536,6 +576,7 @@ def complete_public_review(db,raw_token,decision,comments=None):
         if comments:
             db.add(DesignFeedback(design_request_id=row.id,design_version_id=version.id,feedback=comments,feedback_type="Approval Comment",created_by=actor.id))
         add_stage(db,row,"Client Approval",actor,notes=comments or f"Client approved version {version.version_number}; locked as FINAL")
+        row.status="Completed";row.completed_at=datetime.utcnow()
         notify(db,row.sales_executive_id,row,f"Design approved: {row.client.company_name}","The client approved the design. You can now create the quotation.",f"design-client-approved:{version.id}")
     elif decision=="Changes Requested":
         db.add(DesignFeedback(design_request_id=row.id,design_version_id=version.id,feedback=comments,feedback_type="Changes Requested",created_by=actor.id))
@@ -579,7 +620,11 @@ def public_reject(raw_token:str,comments:str=Form(...),db:Session=Depends(get_db
 
 @router.post("/{request_id}/tasks",status_code=status.HTTP_201_CREATED)
 def create_task(request_id:int,payload:TaskPayload,user:User=Depends(get_current_user),db:Session=Depends(get_db)):
-    row=get_request(db,request_id,user);ensure_modify(row,user)
+    row=get_request(db,request_id,user)
+    if row.assigned_designer_id!=user.id and role_name(user)!="Administrator":
+        raise HTTPException(403,"Only the primary designer can create and assign design tasks")
+    if row.current_stage not in {"Assigned","Concept Design","Revision"}:
+        raise HTTPException(409,"Design tasks can only be created before Internal Review")
     assignee=db.query(User).filter_by(id=payload.assigned_to,is_active=True).first()
     if not assignee or assignee.role.name!="Design Team": raise HTTPException(422,"Design tasks can only be assigned to active Design Team users")
     task=DesignTask(design_request_id=row.id,title=payload.title,description=payload.description,assigned_to=assignee.id,deadline=payload.deadline,status="Pending",created_by=user.id);db.add(task);db.flush();task.task_code=f"DTASK-{task.id:06d}"
@@ -591,21 +636,76 @@ def create_task(request_id:int,payload:TaskPayload,user:User=Depends(get_current
 def task_status(request_id:int,task_id:int,payload:TaskStatusPayload,user:User=Depends(get_current_user),db:Session=Depends(get_db)):
     row=get_request(db,request_id,user);task=db.query(DesignTask).filter_by(id=task_id,design_request_id=row.id).first()
     if not task: raise HTTPException(404,"Design task not found")
-    if task.assigned_to!=user.id and role_name(user) not in {"Administrator","Sales Manager"}: raise HTTPException(403,"Only the assignee can update this task")
-    task.status=payload.status;task.completed_at=datetime.utcnow() if payload.status=="Completed" else None;db.commit();return serialize(db,row,True)
-
-
-@router.post("/{request_id}/handover")
-def handover(request_id:int,payload:HandoverPayload,user:User=Depends(get_current_user),db:Session=Depends(get_db)):
-    row=get_request(db,request_id,user);ensure_modify(row,user)
-    if row.assigned_designer_id!=user.id and role_name(user)!="Administrator": raise HTTPException(403,"Only the assigned designer can hand the approved design to production")
-    if not row.approved_at or not row.final_version_id: raise HTTPException(409,"Client approval is required before production handover")
-    if db.query(ProductionHandover).filter_by(design_request_id=row.id).first(): raise HTTPException(409,"This design has already been handed over")
-    version=db.query(DesignVersion).filter_by(id=row.final_version_id,is_final=True,is_locked=True).first()
-    if not version: raise HTTPException(409,"The final approved version is missing or unlocked")
-    add_stage(db,row,"Production Drawing",user,notes="Approved design prepared for production")
-    dimensions=f"{row.booth.width} × {row.booth.length} m" if row.booth else "As per approved design"
-    hand=ProductionHandover(design_request_id=row.id,final_version_id=version.id,approved_dimensions=dimensions,handed_over_by=user.id,**payload.model_dump());db.add(hand);db.flush();hand.handover_code=f"HANDOVER-{hand.id:06d}"
-    row.material_specifications=payload.material_specifications;row.electrical_requirements=payload.electrical_requirements;row.furniture_requirements=payload.furniture_requirements;row.fabrication_requirements=payload.fabrication_requirements;row.installation_requirements=payload.installation_requirements;add_stage(db,row,"Production",user,notes=f"Production handover {hand.handover_code} completed");row.completed_at=datetime.utcnow()
-    record_audit(db,module="Design",action="Production handover completed",user=user,new_value={"request":row.request_code,"handover":hand.handover_code})
+    if task.assigned_to!=user.id and role_name(user)!="Administrator": raise HTTPException(403,"Only the assigned designer can update this task")
+    if row.current_stage not in {"Assigned","Concept Design","Revision"}:
+        raise HTTPException(409,"Design tasks are locked after Internal Review")
+    if payload.status=="Completed" and not db.query(BusinessDocument).filter_by(
+        related_module="Design Task",related_record_id=task.id,is_archived=False).first():
+        raise HTTPException(409,"Upload at least one task deliverable before marking this task Completed")
+    task.status=payload.status;task.completed_at=datetime.utcnow() if payload.status=="Completed" else None
+    if row.assigned_designer_id and row.assigned_designer_id != user.id:
+        notify(db,row.assigned_designer_id,row,f"Design task {payload.status.lower()}: {task.title}",
+            f"{task.assignee.name} marked {task.task_code} as {payload.status} for {row.client.company_name}.",
+            f"design-task-status:{task.id}:{payload.status}")
     db.commit();return serialize(db,row,True)
+
+
+def get_task_file_access(db, task_id, document_id, user):
+    task=db.query(DesignTask).filter_by(id=task_id).first()
+    if not task: raise HTTPException(404,"Design task not found")
+    row=db.query(DesignRequest).filter_by(id=task.design_request_id).first()
+    assigned_to_request = db.query(DesignTask).filter_by(design_request_id=row.id,assigned_to=user.id).first()
+    allowed={task.assigned_to,row.assigned_designer_id}
+    if user.id not in allowed and not assigned_to_request and role_name(user) not in {"Administrator","Sales Manager","Managing Director"}:
+        raise HTTPException(403,"This task file is only available to designers working on this Design Request")
+    document=db.query(BusinessDocument).filter_by(id=document_id,related_module="Design Task",related_record_id=task.id,is_archived=False).first()
+    if not document: raise HTTPException(404,"Task file not found")
+    current=db.query(DocumentVersion).filter_by(document_id=document.id,version_number=document.current_version).first()
+    if not current: raise HTTPException(404,"Task file version not found")
+    return task,row,document,current
+
+
+@router.post("/{request_id}/tasks/{task_id}/files")
+async def upload_task_files(request_id:int,task_id:int,attachments:list[UploadFile]=File(...),user:User=Depends(get_current_user),db:Session=Depends(get_db)):
+    row=get_request(db,request_id,user);task=db.query(DesignTask).filter_by(id=task_id,design_request_id=row.id).first()
+    if not task: raise HTTPException(404,"Design task not found")
+    if task.assigned_to!=user.id and role_name(user)!="Administrator": raise HTTPException(403,"Only the assigned designer can upload task deliverables")
+    if row.current_stage not in {"Assigned","Concept Design","Revision"}: raise HTTPException(409,"Task files are locked after Internal Review")
+    if not attachments or len(attachments)>10: raise HTTPException(422,"Select between 1 and 10 task files")
+    for upload in attachments:
+        original,stored,content_type,extension,size=await store(upload)
+        document=BusinessDocument(name=f"{task.task_code} · {task.title}",document_type="Booth Design",
+            description=f"Deliverable for {row.request_code}: {task.title}",tags=f"design-task,{task.task_code}",
+            related_module="Design Task",related_record_id=task.id,client_id=row.client_id,uploaded_by=user.id)
+        db.add(document);db.flush();document.document_code=f"DOC-{document.id:06d}"
+        db.add(DocumentVersion(document_id=document.id,version_number=1,original_name=original,stored_name=stored,
+            content_type=content_type,extension=extension,size_bytes=size,uploaded_by=user.id))
+        db.add(DocumentAuditLog(document_id=document.id,actor_id=user.id,action="uploaded_for_design_task",
+            details=json.dumps({"design_request":row.request_code,"task":task.task_code})))
+    if row.current_stage=="Assigned": add_stage(db,row,"Concept Design",user,notes=f"Work started on {task.task_code}")
+    task.status="In Progress";task.completed_at=None
+    if row.assigned_designer_id and row.assigned_designer_id!=user.id:
+        notify(db,row.assigned_designer_id,row,f"Task files uploaded: {task.title}",f"{task.assignee.name} uploaded {len(attachments)} file(s) for {row.client.company_name}.",f"design-task-files:{task.id}:{datetime.utcnow().timestamp()}")
+    db.commit();return serialize(db,row,True)
+
+
+@router.get("/tasks/{task_id}/files/{document_id}")
+def task_file(task_id:int,document_id:int,download:bool=False,user:User=Depends(get_current_user),db:Session=Depends(get_db)):
+    _,_,_,current=get_task_file_access(db,task_id,document_id,user);path=STORAGE/current.stored_name
+    if not path.is_file(): raise HTTPException(404,"Task file is missing from storage")
+    return FileResponse(path,media_type=current.content_type,filename=current.original_name,
+        content_disposition_type="attachment" if download else "inline")
+
+
+@router.delete("/{request_id}/tasks/{task_id}/files/{document_id}")
+def delete_task_file(request_id:int,task_id:int,document_id:int,user:User=Depends(get_current_user),db:Session=Depends(get_db)):
+    row=get_request(db,request_id,user);task,_,document,current=get_task_file_access(db,task_id,document_id,user)
+    if task.design_request_id!=row.id: raise HTTPException(404,"Task file not found")
+    if task.assigned_to!=user.id and role_name(user)!="Administrator": raise HTTPException(403,"Only the assigned designer can remove a task deliverable")
+    if row.current_stage not in {"Assigned","Concept Design","Revision"}: raise HTTPException(409,"Task files are locked after Internal Review")
+    path=STORAGE/current.stored_name
+    db.query(DocumentAuditLog).filter_by(document_id=document.id).delete(synchronize_session=False)
+    db.query(DocumentVersion).filter_by(document_id=document.id).delete(synchronize_session=False);db.delete(document)
+    task.status="In Progress";task.completed_at=None;db.commit()
+    if path.is_file(): path.unlink()
+    return serialize(db,row,True)

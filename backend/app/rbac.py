@@ -25,7 +25,7 @@ ROLE_PERMISSIONS = {
         "designs.*",
     },
     "Sales Executive": {
-        "dashboard.read", "leads.*", "clients.read", "clients.update",
+        "dashboard.read", "leads.*", "clients.create", "clients.read", "clients.update",
         "exhibitions.read", "exhibitions.create", "booths.read", "booths.create", "booths.update",
         "quotations.create", "quotations.read", "quotations.update",
         "invoices.read", "tasks.*", "documents.*", "notifications.read",

@@ -2,6 +2,7 @@ import json
 import hashlib
 import os
 import secrets
+import shutil
 import smtplib
 import uuid
 from datetime import date, datetime
@@ -17,19 +18,22 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import require_role
-from app.models import (Booth, BoothAuditLog, BoothBooking, Client, ClientQuotation, DesignRequest, Exhibition, Invoice, Lead,
+from app.models import (Booth, BoothAuditLog, BoothBooking, BusinessDocument, Client, ClientQuotation, DesignRequest, DesignTask, DesignVersion,
+                        DocumentVersion, Exhibition, Invoice, Lead,
                         InvoiceLineItem, QuotationDeliveryLog, QuotationLineItem, QuotationRevision,
                         QuotationAttachment, QuotationResponseToken, QuotationStatusHistory, User)
 from app.routers.notifications import create_notification, notify_managers
+from app.settings_service import smtp_settings
 
 router = APIRouter(prefix="/api/quotations", tags=["Quotation Management"])
 public_router = APIRouter(prefix="/api/quotation-response", tags=["Quotation Client Response"])
-ROLES = ["Sales Executive", "Sales Manager", "Administrator"]
+ROLES = ["Sales Executive", "Sales Manager", "Managing Director", "Administrator"]
 SERVICES = ["Booth Rental", "Fabrication", "Graphics + Logo", "Manpower", "Transportation", "Booth Pictures / Design", "Furniture", "Lighting", "Electricity", "Internet", "Cleaning", "Security", "Logistics", "Additional Services", "Others"]
 DESIGN_SERVICES = ["Booth Rental", "Booth Pictures / Design", "Graphics + Logo", "TV / LED", "Counters", "Display Units", "Reception Desk", "Meeting Rooms", "Storage", "Lighting", "Furniture", "Special Structures", "Fabrication", "Electricity", "Internet", "Cleaning", "Security", "Logistics", "Additional Services", "Others"]
 ALL_SERVICES = set(SERVICES) | set(DESIGN_SERVICES)
 DESIGN_UPLOADS = Path(__file__).resolve().parents[2] / "quotation_uploads"
 DESIGN_UPLOADS.mkdir(exist_ok=True)
+DOCUMENT_STORAGE = Path(__file__).resolve().parents[2] / "document_storage"
 DESIGN_FILE_TYPES = {"application/pdf", "image/jpeg", "image/png", "image/webp"}
 
 
@@ -134,9 +138,9 @@ def sync_design_lead(db, quote, quote_status):
         lead.status = "Design Approved"
 
 
-def send_email(recipient, subject, message, attachment, filename, response_url):
-    host=os.getenv("SMTP_HOST"); port=int(os.getenv("SMTP_PORT","587")); username=os.getenv("SMTP_USERNAME"); password=os.getenv("SMTP_PASSWORD")
-    sender=os.getenv("SMTP_FROM_EMAIL") or username; use_tls=os.getenv("SMTP_USE_TLS","true").lower() in {"1","true","yes"}; use_ssl=os.getenv("SMTP_USE_SSL","false").lower() in {"1","true","yes"}
+def send_email(db, recipient, subject, message, attachment, filename, response_url):
+    config=smtp_settings(db);host=config["host"];port=config["port"];username=config["username"];password=config["password"]
+    sender=config["sender"];use_tls=config["use_tls"];use_ssl=config["use_ssl"]
     if not host or not sender: raise RuntimeError("Email is not configured. Set SMTP_HOST and SMTP_FROM_EMAIL (plus SMTP credentials if required).")
     email=EmailMessage();email["From"]=sender;email["To"]=recipient;email["Subject"]=subject
     plain=f"{message or 'Please find your quotation attached.'}\n\nReview and respond: {response_url}"
@@ -214,6 +218,53 @@ def replace_lines(db,quote,payload):
     quote.subtotal=subtotal;quote.gst_amount=tax;quote.discount=money(payload.discount);quote.amount=total
 
 
+def approved_design_document_ids(version):
+    try:
+        extras = [int(value) for value in json.loads(version.extra_document_ids or "[]")]
+    except (TypeError, ValueError, json.JSONDecodeError):
+        extras = []
+    return [version.document_id, *[value for value in extras if value != version.document_id]]
+
+
+def attach_approved_design(db, quote, request, user):
+    """Snapshot the exact client-approved design files onto the quotation."""
+    version = db.query(DesignVersion).filter_by(
+        id=request.final_version_id, design_request_id=request.id, is_final=True, is_locked=True
+    ).first()
+    if not version:
+        raise HTTPException(status_code=409, detail="The approved design files are not available for this Lead")
+    sources = []
+    for document_id in approved_design_document_ids(version):
+        document = db.query(BusinessDocument).filter_by(id=document_id).first()
+        belongs_to_request = bool(document and document.related_module == "Design Request" and document.related_record_id == request.id)
+        if document and document.related_module == "Design Task":
+            task = db.query(DesignTask).filter_by(id=document.related_record_id, design_request_id=request.id).first()
+            belongs_to_request = bool(task)
+        if not belongs_to_request:
+            document = None
+        file = db.query(DocumentVersion).filter_by(document_id=document_id, version_number=document.current_version if document else 1).first()
+        source = DOCUMENT_STORAGE / (file.stored_name if file else "")
+        if file and source.is_file(): sources.append((file, source))
+    if not sources:
+        raise HTTPException(status_code=409, detail="The approved design file is missing from document storage")
+
+    # Create the new snapshot before removing an older quotation snapshot. This
+    # keeps edits recoverable if the approved source file is missing or corrupt.
+    old = db.query(QuotationAttachment).filter_by(quotation_id=quote.id).all()
+    created = []
+    for file, source in sources:
+        suffix = Path(file.original_name).suffix.lower()
+        stored = f"approved-design-{quote.id}-{uuid.uuid4().hex}{suffix}"
+        shutil.copy2(source, DESIGN_UPLOADS / stored)
+        created.append(stored)
+        db.add(QuotationAttachment(quotation_id=quote.id, original_name=file.original_name, stored_name=stored,
+            content_type=file.content_type, size_bytes=file.size_bytes, uploaded_by=user.id))
+    for attachment in old:
+        db.delete(attachment)
+        path = DESIGN_UPLOADS / attachment.stored_name
+        if path.is_file() and attachment.stored_name not in created: path.unlink()
+
+
 @router.get("/options")
 def options(user:User=Depends(require_role(ROLES)),db:Session=Depends(get_db)):
     clients=db.query(Client).filter_by(is_archived=False)
@@ -224,7 +275,17 @@ def options(user:User=Depends(require_role(ROLES)),db:Session=Depends(get_db)):
         client_rows.append({"id":x.id,"name":x.company_name,"email":x.email,"client_type":x.client_type,"design_approved":bool(approved),"design_request_id":approved.id if approved else None,"design_request_code":approved.request_code if approved else None,"design_exhibition_id":approved.exhibition_id if approved else None,"design_booth_number":approved.booth.booth_number if approved and approved.booth else None,"design_booth_details":f"Booth {approved.booth.booth_number} · Hall {approved.booth.hall_number} · {approved.booth.width} × {approved.booth.length} m" if approved and approved.booth else "As per approved design"})
     visible_client_ids={row["id"] for row in client_rows}
     approved_requests=db.query(DesignRequest).filter(DesignRequest.approved_at.isnot(None),DesignRequest.client_id.in_(visible_client_ids or {-1})).order_by(DesignRequest.approved_at.desc()).all()
-    return {"clients":client_rows,"design_requests":[{"id":x.id,"client_id":x.client_id,"code":x.request_code,"lead_id":x.lead.lead_code if x.lead else None,"company_name":x.lead.company_name if x.lead else x.client.company_name} for x in approved_requests],"exhibitions":[{"id":x.id,"name":x.name} for x in db.query(Exhibition).filter_by(is_archived=False).all()],"booths":[{"id":x.id,"number":x.booth_number,"exhibition_id":x.exhibition_id,"price":float(x.final_price),"status":x.booking_status,"client_id":x.assigned_client_id,"hall_number":x.hall_number,"width":float(x.width),"length":float(x.length),"area":float(x.area)} for x in db.query(Booth).filter(Booth.is_archived.is_(False)).all()],"services":SERVICES,"design_services":DESIGN_SERVICES}
+    design_options=[]
+    for request in approved_requests:
+        version=db.query(DesignVersion).filter_by(id=request.final_version_id).first()
+        files=[]
+        if version:
+            for document_id in approved_design_document_ids(version):
+                document=db.query(BusinessDocument).filter_by(id=document_id).first()
+                current=db.query(DocumentVersion).filter_by(document_id=document_id,version_number=document.current_version if document else 1).first()
+                if current: files.append({"document_id":document_id,"filename":current.original_name,"content_type":current.content_type,"can_preview":current.extension in {".pdf",".jpg",".jpeg",".png"}})
+        design_options.append({"id":request.id,"client_id":request.client_id,"code":request.request_code,"lead_id":request.lead.lead_code if request.lead else None,"company_name":request.lead.company_name if request.lead else request.client.company_name,"version_id":version.id if version else None,"files":files})
+    return {"clients":client_rows,"design_requests":design_options,"exhibitions":[{"id":x.id,"name":x.name} for x in db.query(Exhibition).filter_by(is_archived=False).all()],"booths":[{"id":x.id,"number":x.booth_number,"exhibition_id":x.exhibition_id,"price":float(x.final_price),"status":x.booking_status,"client_id":x.assigned_client_id,"hall_number":x.hall_number,"width":float(x.width),"length":float(x.length),"area":float(x.area)} for x in db.query(Booth).filter(Booth.is_archived.is_(False)).all()],"services":SERVICES,"design_services":DESIGN_SERVICES}
 
 
 @router.get("")
@@ -250,7 +311,9 @@ def create_quote(payload:QuotePayload,user:User=Depends(require_role(["Sales Exe
         booth=db.query(Booth).filter_by(id=payload.booth_id,assigned_client_id=client.id).first()
         if not booth: raise HTTPException(status_code=409,detail="The selected booth is not reserved for this Booth Client")
     quote=ClientQuotation(client_id=client.id,exhibition_id=None if design_request else payload.exhibition_id,booth_id=payload.booth_id,design_request_id=design_request.id if design_request else None,sales_executive_id=user.id,quotation_number="PENDING",status="Draft",issue_date=payload.issue_date,expiry_date=payload.expiry_date,currency=payload.currency,notes=payload.notes,booth_details=payload.booth_details,manpower_details=payload.manpower_details,transportation_details=payload.transportation_details,revision_number=1)
-    db.add(quote);db.flush();quote.quotation_number=f"QT-{datetime.utcnow().year}-{quote.id:06d}";replace_lines(db,quote,payload);history(db,quote,user,"Draft","Quotation created");set_client_stage(client,"Quotation","Quotation Draft");sync_design_lead(db,quote,"Draft");db.commit();db.refresh(quote);return serialize(db,quote,True)
+    db.add(quote);db.flush();quote.quotation_number=f"QT-{datetime.utcnow().year}-{quote.id:06d}";replace_lines(db,quote,payload)
+    if design_request: attach_approved_design(db,quote,design_request,user)
+    history(db,quote,user,"Draft","Quotation created");set_client_stage(client,"Quotation","Quotation Draft");sync_design_lead(db,quote,"Draft");db.commit();db.refresh(quote);return serialize(db,quote,True)
 
 
 @router.get("/{quote_id}")
@@ -278,7 +341,9 @@ def update_quote(quote_id:int,payload:QuotePayload,user:User=Depends(require_rol
         quote.design_request_id=None
     db.add(QuotationRevision(quotation_id=quote.id,revision_number=quote.revision_number, snapshot=json.dumps(snapshot(db,quote),default=str),created_by=user.id));quote.revision_number+=1
     for key in ["client_id","exhibition_id","booth_id","booth_details","manpower_details","transportation_details","issue_date","expiry_date","currency","notes"]: setattr(quote,key,getattr(payload,key))
-    replace_lines(db,quote,payload);quote.status="Draft";history(db,quote,user,"Draft",f"Revision {quote.revision_number} saved");sync_design_lead(db,quote,"Draft");db.commit();return serialize(db,quote,True)
+    replace_lines(db,quote,payload)
+    if client.client_type=="Design Client": attach_approved_design(db,quote,request,user)
+    quote.status="Draft";history(db,quote,user,"Draft",f"Revision {quote.revision_number} saved");sync_design_lead(db,quote,"Draft");db.commit();return serialize(db,quote,True)
 
 
 @router.delete("/{quote_id}",status_code=status.HTTP_204_NO_CONTENT)
@@ -365,7 +430,7 @@ def send_quote(quote_id:int,payload:DeliveryPayload,user:User=Depends(require_ro
     raw_token=secrets.token_urlsafe(32);token_hash=hashlib.sha256(raw_token.encode()).hexdigest();public_base=os.getenv("PUBLIC_API_URL","http://localhost:8000").rstrip("/");response_url=f"{public_base}/api/quotation-response/{raw_token}"
     token=QuotationResponseToken(quotation_id=quote.id,token_hash=token_hash,recipient=recipient,expires_at=datetime.combine(quote.expiry_date,datetime.max.time()))
     db.add(token);db.flush()
-    try: send_email(recipient,payload.subject,payload.message,pdf_bytes(db,quote),f"{quote.quotation_number}.pdf",response_url)
+    try: send_email(db,recipient,payload.subject,payload.message,pdf_bytes(db,quote),f"{quote.quotation_number}.pdf",response_url)
     except Exception as exc:
         db.rollback();db.add(QuotationDeliveryLog(quotation_id=quote.id,recipient=recipient,subject=payload.subject,message=payload.message,delivery_status=f"Failed: {str(exc)[:120]}",sent_by=user.id));db.commit()
         raise HTTPException(status_code=502,detail=f"Email delivery failed: {exc}")

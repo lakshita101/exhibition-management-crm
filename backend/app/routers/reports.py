@@ -21,11 +21,12 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.dependencies import require_role
 from app.models import (Booth, BoothBooking, Client, ClientExhibition, ClientQuotation,
-                        Exhibition, ExhibitionExhibitor, Invoice, InvoiceLineItem, InvoicePayment, Lead,
-                        LeadFollowUp, ReportHistory, SalesTask, ScheduledReport, User)
+                        DesignRequest, DesignTask, Exhibition, ExhibitionExhibitor, Invoice,
+                        InvoiceLineItem, InvoicePayment, Lead, LeadFollowUp, ReportHistory,
+                        SalesTask, ScheduledReport, User)
 from app.routers.invoices import simple_pdf
 from app.routers.leads import build_xlsx
-from app.settings_service import get_plain_setting
+from app.settings_service import get_plain_setting, smtp_settings
 
 router = APIRouter(prefix="/api/reports", tags=["Reports & Analytics"])
 ROLES = ["Administrator", "Managing Director", "Sales Manager", "Sales Executive", "Finance Team", "Design Team"]
@@ -67,6 +68,10 @@ CATALOG = {
     "completed-tasks": ("Tasks", "Completed Tasks"), "pending-tasks": ("Tasks", "Pending Tasks"),
     "overdue-tasks": ("Tasks", "Overdue Tasks"), "meeting-report": ("Tasks", "Meeting Report"),
     "follow-up-summary": ("Tasks", "Follow-up Summary"),
+    "design-requests": ("Design", "Design Requests"),
+    "completed-designs": ("Design", "Completed Designs"),
+    "design-revisions": ("Design", "Design Revisions"),
+    "design-task-summary": ("Design", "Design Task Summary"),
 }
 
 FINANCE_KEYS = {key for key, value in CATALOG.items() if value[0] == "Finance"}
@@ -89,7 +94,7 @@ def allowed_catalog(user):
     items = []
     for key, (category, title) in CATALOG.items():
         if user.role.name == "Finance Team" and category != "Finance": continue
-        if user.role.name == "Design Team" and category != "Tasks": continue
+        if user.role.name == "Design Team" and category not in {"Tasks", "Design"}: continue
         if user.role.name == "Sales Executive" and category == "Finance": continue
         items.append({"key": key, "category": category, "title": title})
     return items
@@ -261,8 +266,22 @@ def exhibitor_rows(db,user):
 
 
 def task_rows(db,user):
+    if user.role.name == "Design Team":
+        query=db.query(DesignTask).filter(DesignTask.assigned_to==user.id)
+        now=datetime.utcnow();rows=[]
+        for item in query.all():
+            request=db.query(DesignRequest).filter_by(id=item.design_request_id).first()
+            client=request.client if request else None
+            rows.append({"id":item.id,"reference":item.task_code,"date":item.completed_at or item.deadline,
+                         "title":item.title,"type":"Design Task","priority":"—","status":item.status,
+                         "overdue":item.status!="Completed" and item.deadline<now,"executive_id":item.assigned_to,
+                         "executive":item.assignee.name if item.assignee else "Not assigned",
+                         "client_id":client.id if client else None,"client":client.company_name if client else "—",
+                         "industry":client.industry if client else None,"country":client.country if client else None,
+                         "design_request":request.request_code if request else "—"})
+        return rows
     query=db.query(SalesTask)
-    if user.role.name in {"Sales Executive","Design Team"}: query=query.filter(SalesTask.assigned_to==user.id)
+    if user.role.name=="Sales Executive": query=query.filter(SalesTask.assigned_to==user.id)
     now=datetime.utcnow();rows=[]
     for item in query.all():
         client=db.query(Client).filter_by(id=item.client_id).first() if item.client_id else None
@@ -272,6 +291,25 @@ def task_rows(db,user):
                      "executive_id":item.assigned_to,"executive":item.assignee.name if item.assignee else "Not assigned",
                      "client_id":item.client_id,"client":client.company_name if client else "—","industry":client.industry if client else None,
                      "country":client.country if client else None,"exhibition_id":item.exhibition_id,"exhibition":ex.name if ex else item.exhibition or "—"})
+    return rows
+
+
+def design_rows(db,user):
+    query=db.query(DesignRequest)
+    if user.role.name=="Design Team":
+        assigned_task=db.query(DesignTask.design_request_id).filter(DesignTask.assigned_to==user.id)
+        query=query.filter(or_(DesignRequest.assigned_designer_id==user.id,DesignRequest.id.in_(assigned_task)))
+    rows=[]
+    for item in query.all():
+        client=item.client
+        tasks=db.query(DesignTask).filter_by(design_request_id=item.id).all()
+        rows.append({"id":item.id,"reference":item.request_code,"date":item.completed_at or item.approved_at or item.updated_at,
+                     "company":client.company_name if client else "—","client_id":item.client_id,
+                     "client":client.company_name if client else "—","industry":client.industry if client else None,
+                     "country":client.country if client else None,"status":item.status,"stage":item.current_stage,
+                     "designer":item.assigned_designer.name if item.assigned_designer else "Unassigned",
+                     "tasks":len(tasks),"completed_tasks":sum(task.status=="Completed" for task in tasks),
+                     "approved_at":item.approved_at,"completed_at":item.completed_at})
     return rows
 
 
@@ -301,6 +339,7 @@ def run_report(db,user,key,filters,include_comparison=True):
     elif category=="Leads": rows=lead_rows(db,user)
     elif category=="Customers": rows=client_rows(db,user)
     elif category=="Exhibitions": rows=booth_rows(db,user)
+    elif category=="Design": rows=task_rows(db,user) if key=="design-task-summary" else design_rows(db,user)
     else: rows=task_rows(db,user)
     rows=[row for row in rows if match_common(row,filters)]
 
@@ -323,6 +362,8 @@ def run_report(db,user,key,filters,include_comparison=True):
     elif key=="overdue-tasks": rows=[r for r in rows if r["overdue"]]
     elif key=="meeting-report": rows=[r for r in rows if r["type"]=="Meeting"]
     elif key=="follow-up-summary": rows=[r for r in rows if r["type"] in {"Follow-up","Call","Reminder"}]
+    elif key=="completed-designs": rows=[r for r in rows if r["status"]=="Completed"]
+    elif key=="design-revisions": rows=[r for r in rows if r["stage"]=="Revision"]
 
     if category in {"Sales","Finance"}:
         metrics=[{"label":"Records","value":len(rows)},{"label":"Total","value":round(sum(r["total"] for r in rows),2)},
@@ -349,6 +390,12 @@ def run_report(db,user,key,filters,include_comparison=True):
         metrics=[{"label":"Booths","value":len(rows)},{"label":"Total area (m²)","value":round(total,2)},
                  {"label":"Occupied area (m²)","value":round(occupied,2)},{"label":"Occupancy %","value":round(occupied/total*100,2) if total else 0}]
         chart=aggregate(rows,"exhibition","area" if key=="booth-occupancy" else "total")
+    elif category=="Design" and key!="design-task-summary":
+        metrics=[{"label":"Design requests","value":len(rows)},
+                 {"label":"Completed","value":sum(r["status"]=="Completed" for r in rows)},
+                 {"label":"In progress","value":sum(r["status"] not in {"Completed","Rejected"} for r in rows)},
+                 {"label":"Rejected","value":sum(r["status"]=="Rejected" for r in rows)}]
+        chart=aggregate(rows,"stage")
     else:
         metrics=[{"label":"Tasks","value":len(rows)},{"label":"Completed","value":sum(r["status"]=="Completed" for r in rows)},
                  {"label":"Pending","value":sum(r["status"]!="Completed" for r in rows)},{"label":"Overdue","value":sum(r["overdue"] for r in rows)}]
@@ -377,7 +424,7 @@ def filter_options(user:User=Depends(require_role(ROLES)),db:Session=Depends(get
     clients=role_client_query(db,user).filter(Client.is_archived.is_(False)).order_by(Client.company_name).all()
     executives=db.query(User).join(User.role).filter(User.is_active.is_(True)).all()
     available={"date_from","date_to","exhibition_id","sales_executive_id","client_id","industry","country","lead_source","payment_status"}
-    if user.role.name=="Design Team": available={"date_from","date_to","exhibition_id","client_id","industry","country"}
+    if user.role.name=="Design Team": available={"date_from","date_to","client_id","industry","country"}
     elif user.role.name=="Sales Executive": available.discard("payment_status")
     elif user.role.name=="Finance Team": available.discard("lead_source")
     clean_options=lambda values: sorted({str(value).strip() for value in values if value and str(value).strip()},key=str.casefold)
@@ -528,15 +575,15 @@ def process_scheduled_reports(db):
                 logo_html=f'<img src="{logo_data}" alt="Company logo" style="max-height:70px">' if logo_data else ''
                 attachment=(f"<html><body>{logo_html}<h1 style='color:{color}'>"+company+"</h1><h2>"+result["title"]+"</h2><table border='1'><tr>"+"".join(f"<th>{x}</th>" for x in headers)+"</tr>"+"".join("<tr>"+"".join(f"<td>{x}</td>" for x in row)+"</tr>" for row in rows)+"</table></body></html>").encode();mime=("application","msword");extension="doc"
             else: attachment=simple_pdf(lines);mime=("application","pdf");extension="pdf"
-            host=os.getenv("SMTP_HOST");sender=os.getenv("SMTP_FROM_EMAIL") or os.getenv("SMTP_USERNAME")
+            config=smtp_settings(db);host=config["host"];sender=config["sender"]
             if not host or not sender: raise RuntimeError("SMTP is not configured")
             message=EmailMessage();message["From"]=sender;message["To"]=item.recipients;message["Subject"]=f"Scheduled report: {result['title']}"
             message.set_content(f"Your scheduled {result['title']} is attached. Generated {now.isoformat(timespec='seconds')}.")
             message.add_attachment(attachment,maintype=mime[0],subtype=mime[1],filename=f"{item.report_key}.{extension}")
-            use_ssl=os.getenv("SMTP_USE_SSL","false").lower() in {"1","true","yes"};smtp_class=smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
-            with smtp_class(host,int(os.getenv("SMTP_PORT","587")),timeout=20) as server:
-                if not use_ssl and os.getenv("SMTP_USE_TLS","true").lower() in {"1","true","yes"}: server.starttls()
-                if os.getenv("SMTP_USERNAME"): server.login(os.getenv("SMTP_USERNAME"),os.getenv("SMTP_PASSWORD", ""))
+            use_ssl=config["use_ssl"];smtp_class=smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
+            with smtp_class(host,config["port"],timeout=20) as server:
+                if not use_ssl and config["use_tls"]: server.starttls()
+                if config["username"]: server.login(config["username"],config["password"] or "")
                 server.send_message(message)
             item.last_status="Delivered";item.last_error=None
         except Exception as exc:

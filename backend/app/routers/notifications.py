@@ -12,7 +12,7 @@ from app.database import get_db
 from app.dependencies import get_current_user
 from app.models import (Exhibition, Invoice, Notification, NotificationDeliveryAttempt,
                         NotificationPreference, SalesTask, User)
-from app.settings_service import get_plain_setting
+from app.settings_service import get_plain_setting, smtp_settings
 
 router = APIRouter(prefix="/api/notifications", tags=["Notification Center"])
 TYPES = ["New Lead Assigned", "Task Reminder", "Meeting Reminder", "Payment Due", "Approval Required", "Quotation Approved",
@@ -42,16 +42,16 @@ def enabled(row, notification_type):
     return notification_type in values
 
 
-def send_email(user, notification):
-    host = os.getenv("SMTP_HOST"); sender = os.getenv("SMTP_FROM_EMAIL") or os.getenv("SMTP_USERNAME")
+def send_email(db, user, notification):
+    config = smtp_settings(db); host = config["host"]; sender = config["sender"]
     if not host or not sender or not user.email: raise RuntimeError("SMTP is not configured")
     message = EmailMessage(); message["From"] = sender; message["To"] = user.email; message["Subject"] = notification.title
     message.set_content(f"{notification.message}\n\nOpen Globesctive CRM to view the related record.")
-    use_ssl = os.getenv("SMTP_USE_SSL", "false").lower() == "true"
+    use_ssl = config["use_ssl"]
     client = smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
-    with client(host, int(os.getenv("SMTP_PORT", "587")), timeout=20) as server:
-        if not use_ssl and os.getenv("SMTP_USE_TLS", "true").lower() == "true": server.starttls()
-        if os.getenv("SMTP_USERNAME"): server.login(os.getenv("SMTP_USERNAME"), os.getenv("SMTP_PASSWORD") or "")
+    with client(host, config["port"], timeout=20) as server:
+        if not use_ssl and config["use_tls"]: server.starttls()
+        if config["username"]: server.login(config["username"], config["password"] or "")
         server.send_message(message)
 
 
@@ -174,7 +174,7 @@ def dispatch_pending_emails(db):
         user = db.query(User).filter_by(id=notification.recipient_id).first() if notification else None
         try:
             if not notification or not user: raise RuntimeError("Notification recipient no longer exists")
-            send_email(user, notification); attempt.status = "Delivered"; attempt.delivered_at = datetime.utcnow()
+            send_email(db, user, notification); attempt.status = "Delivered"; attempt.delivered_at = datetime.utcnow()
         except Exception as exc:
             attempt.status = "Failed"; attempt.error = str(exc)[:500]
         attempt.attempted_at = datetime.utcnow()

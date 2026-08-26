@@ -10,13 +10,24 @@ export function applyBrandColor(value){
   document.documentElement.style.setProperty('--crm-primary-readable',luminance>.62?'#1d4ed8':color);
 }
 
-export async function loadBranding(){
-  if(cached)return cached;
+export async function loadBranding(force=false){
+  if(cached&&!force)return cached;
+  const previous=cached;
   try{const response=await fetch(`${API}/api/public/branding`);cached=(await response.json()).data;}catch{cached={company_name:'Globesctive CRM',primary_color:'#2563eb',logo_url:null,enabled_modules:[]};}
   applyBrandColor(cached?.primary_color);
-  window.dispatchEvent(new CustomEvent('crm:branding-updated',{detail:cached}));
+  document.documentElement.dataset.crmCurrency=cached?.currency||'INR';
+  document.documentElement.dataset.crmTimezone=cached?.timezone||'Asia/Kolkata';
+  if(!previous||JSON.stringify(previous)!==JSON.stringify(cached)){
+    window.dispatchEvent(new CustomEvent('crm:branding-updated',{detail:cached}));
+    window.dispatchEvent(new CustomEvent('crm:settings-updated',{detail:cached}));
+  }
   return cached;
 }
 
 export function getCachedBranding(){return cached;}
 export function clearBrandingCache(){cached=null;return loadBranding();}
+export function startRuntimeSettingsSync(interval=3000){
+  loadBranding(true);
+  const timer=window.setInterval(()=>loadBranding(true),interval);
+  return()=>window.clearInterval(timer);
+}

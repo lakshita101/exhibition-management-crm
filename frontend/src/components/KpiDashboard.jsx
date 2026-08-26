@@ -46,9 +46,17 @@ export default function KpiDashboard() {
   }, [filters]);
   useEffect(() => {
     const token = localStorage.getItem('token') || sessionStorage.getItem('token');
-    axios.get('http://localhost:8000/api/dashboard/kpi-options', { headers: { Authorization: `Bearer ${token}` } }).then(r => setOptions(r.data.data)).catch(() => {});
+    axios.get('http://localhost:8000/api/dashboard/kpi-options', { headers: { Authorization: `Bearer ${token}` } }).then(r => setOptions(current => ({ ...r.data.data, countries: Array.from(new Set([...(current.countries || []), ...(r.data.data.countries || [])])).sort((a, b) => a.localeCompare(b)) }))).catch(() => {});
   }, []);
-  useEffect(() => { load(); const timer = setInterval(load, 300000); return () => clearInterval(timer); }, [load]);
+  useEffect(() => {
+    let active = true;
+    import('country-state-city').then(module => {
+      if (!active) return;
+      setOptions(current => ({ ...current, countries: Array.from(new Set([...(current.countries || []), ...module.Country.getAllCountries().map(item => item.name)])).sort((a, b) => a.localeCompare(b)) }));
+    }).catch(() => {});
+    return () => { active = false; };
+  }, []);
+  useEffect(() => { load(); const timer = setInterval(load, 5000); return () => clearInterval(timer); }, [load]);
   const select = (name, values, label) => <label>{label}<select value={filters[name] || ''} onChange={e => setFilters({ ...filters, [name]: e.target.value })}><option value="">All</option>{values.map(x => <option key={x.id ?? x} value={x.id ?? x}>{x.name ?? x}</option>)}</select></label>;
   const canFilter = name => options.available_filters?.includes(name);
   const setPeriod = period => {

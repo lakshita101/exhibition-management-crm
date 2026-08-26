@@ -7,14 +7,18 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.database import Base
+from app.rbac import ROLE_PERMISSIONS
 from app.models import (BusinessDocument, Client, ClientQuotation, DesignRequest,
-                        DesignFeedback, DesignReviewToken, DesignVersion, DocumentVersion, Invoice, Lead,
-                        QuotationLineItem, Role, User)
-from app.routers import designs, invoices, quotations
+                        DesignFeedback, DesignReviewToken, DesignTask, DesignVersion, DocumentVersion, Invoice, Lead,
+                        QuotationAttachment, QuotationLineItem, Role, SystemSetting, User)
+from app.routers import clients, designs, invoices, quotations, reports
+from app.routers.governance import encrypt_setting, public_branding
+from app.settings_service import smtp_settings, validate_password, whatsapp_settings
 
 
 class FakeSmtp:
@@ -56,6 +60,45 @@ class DesignReviewTests(unittest.TestCase):
 
     def tearDown(self): self.db.close()
 
+    def test_create_client_defaults_to_active_status(self):
+        self.assertIn("clients.create", ROLE_PERMISSIONS["Sales Executive"])
+        payload = clients.ClientCreate(company_name="New Booth Client", contact_person="Riya",
+            email="riya@example.com", phone="919876543210")
+        self.assertEqual(payload.status, "Active")
+        created = clients.create_client(payload, self.sales, self.db)
+        self.assertEqual(created["client_type"], "Booth Client")
+        self.assertEqual(created["workflow_stage"], "Booth Client Created")
+        self.assertEqual(created["account_manager_id"], self.sales.id)
+
+    def test_primary_designer_controls_subtasks_and_internal_review_waits_for_completion(self):
+        second = User(name="Second Designer", email="second@example.com", password_hash="x", role_id=self.designer.role_id)
+        self.db.add(second); self.db.flush()
+        self.request.assigned_designer_id = self.designer.id
+        self.request.current_stage = "Concept Design"
+        self.request.status = "Concept Design"
+        self.db.commit()
+        payload = designs.TaskPayload(title="3D Render", description="Render the approved concept",
+            assigned_to=second.id, deadline=datetime.utcnow() + timedelta(days=1))
+        detail = designs.create_task(self.request.id, payload, self.designer, self.db)
+        task_id = detail["tasks"][0]["id"]
+        self.assertEqual(detail["task_progress"]["open"], 1)
+        with self.assertRaises(HTTPException) as blocked:
+            designs.internal_review(self.request.id, designs.FeedbackPayload(feedback="Reviewed"), self.designer, self.db)
+        self.assertEqual(blocked.exception.status_code, 409)
+        task_document = BusinessDocument(name="3D Render task", document_type="Booth Design",
+            related_module="Design Task", related_record_id=task_id, uploaded_by=second.id,
+            client_id=self.client.id, current_version=1)
+        self.db.add(task_document); self.db.flush()
+        self.db.add(DocumentVersion(document_id=task_document.id, version_number=1,
+            original_name="render.pdf", stored_name="task-render-test.pdf", content_type="application/pdf",
+            extension=".pdf", size_bytes=10, uploaded_by=second.id))
+        self.db.commit()
+        completed = designs.task_status(self.request.id, task_id, designs.TaskStatusPayload(status="Completed"), second, self.db)
+        self.assertEqual(completed["task_progress"]["percent"], 100)
+        reviewed = designs.internal_review(self.request.id, designs.FeedbackPayload(feedback="All task outputs reviewed"), self.designer, self.db)
+        self.assertEqual(reviewed["current_stage"], "Internal Review")
+        self.assertEqual(reviewed["versions"][0]["files"][0]["filename"], "render.pdf")
+
     def test_review_email_contains_secure_link_and_attachment(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "design.pdf"
@@ -82,9 +125,59 @@ class DesignReviewTests(unittest.TestCase):
     def test_approve_updates_lead_and_client(self):
         self.decide("Approved", "Looks good")
         self.assertEqual(self.lead.status, "Converted")
+        self.assertEqual(self.request.status, "Completed")
+        self.assertIsNotNone(self.request.completed_at)
         self.assertEqual(self.client.workflow_stage, "Design Approved")
         self.assertEqual(self.request.current_stage, "Client Approval")
         self.assertTrue(self.version.is_final)
+
+    def test_design_reports_include_completed_client_design(self):
+        self.decide("Approved", "Looks good")
+        result = reports.run_report(self.db, self.designer, "completed-designs", {})
+        self.assertEqual(result["row_count"], 1)
+        self.assertEqual(result["rows"][0]["reference"], "DESIGN-TEST")
+        self.assertEqual(result["metrics"][1], {"label": "Completed", "value": 1})
+
+    def test_design_completed_tasks_report_uses_design_tasks(self):
+        task = DesignTask(design_request_id=self.request.id, title="3D Render",
+            assigned_to=self.designer.id, deadline=datetime.utcnow() + timedelta(days=1),
+            status="Completed", completed_at=datetime.utcnow(), created_by=self.designer.id)
+        self.db.add(task); self.db.flush(); task.task_code = f"DESIGN-TASK-{task.id:06d}"
+        self.db.commit()
+        result = reports.run_report(self.db, self.designer, "completed-tasks", {})
+        self.assertEqual(result["row_count"], 1)
+        self.assertEqual(result["rows"][0]["reference"], task.task_code)
+        self.assertEqual(result["rows"][0]["design_request"], "DESIGN-TEST")
+
+    def test_admin_runtime_settings_drive_live_consumers(self):
+        values = [
+            SystemSetting(key="branding.primary_color", category="Branding", value_json=json.dumps("#123456")),
+            SystemSetting(key="tax.gst_rate", category="Finance", value_json=json.dumps(12)),
+            SystemSetting(key="finance.currency", category="Finance", value_json=json.dumps("EUR")),
+            SystemSetting(key="regional.timezone", category="Regional", value_json=json.dumps("Europe/Paris")),
+            SystemSetting(key="email.smtp_host", category="Email", value_json=json.dumps("smtp.runtime.test")),
+            SystemSetting(key="email.smtp_port", category="Email", value_json=json.dumps(2525)),
+            SystemSetting(key="email.smtp_username", category="Email", value_json=json.dumps("runtime@example.com")),
+            SystemSetting(key="email.smtp_password", category="Email", value_json=encrypt_setting("smtp-secret"), is_sensitive=True),
+            SystemSetting(key="whatsapp.phone_number_id", category="WhatsApp", value_json=json.dumps("phone-runtime")),
+            SystemSetting(key="whatsapp.access_token", category="WhatsApp", value_json=encrypt_setting("wa-secret"), is_sensitive=True),
+            SystemSetting(key="security.password_policy", category="Security", value_json=json.dumps({
+                "minimum_length": 12, "require_uppercase": True, "require_number": True, "require_special": True,
+            })),
+        ]
+        self.db.add_all(values); self.db.commit()
+        public = public_branding(self.db)["data"]
+        self.assertEqual(public["primary_color"], "#123456")
+        self.assertEqual(public["gst_rate"], 12)
+        self.assertEqual(public["currency"], "EUR")
+        self.assertEqual(public["timezone"], "Europe/Paris")
+        self.assertEqual(smtp_settings(self.db)["host"], "smtp.runtime.test")
+        self.assertEqual(smtp_settings(self.db)["password"], "smtp-secret")
+        self.assertEqual(whatsapp_settings(self.db)["phone_id"], "phone-runtime")
+        self.assertEqual(whatsapp_settings(self.db)["access_token"], "wa-secret")
+        with self.assertRaisesRegex(ValueError, "at least 12 characters"):
+            validate_password(self.db, "Short1!")
+        self.assertEqual(validate_password(self.db, "LongPassword1!"), "LongPassword1!")
 
     def test_request_changes_loops_to_revision(self):
         self.decide("Changes Requested", "Please move the logo")
@@ -191,6 +284,32 @@ class DesignReviewTests(unittest.TestCase):
         self.assertEqual(invoice.status, "Generated")
         self.assertEqual(float(invoice.balance_due), 118)
         self.assertEqual(self.client.workflow_stage, "Invoice")
+
+    def test_design_quotation_snapshots_the_selected_leads_approved_file(self):
+        with tempfile.TemporaryDirectory() as documents, tempfile.TemporaryDirectory() as attachments:
+            source = Path(documents) / "approved-design.pdf"
+            source.write_bytes(b"%PDF approved Acme design")
+            document = self.version.document
+            document.related_module = "Design Request"
+            document.related_record_id = self.request.id
+            document.current_version = 1
+            self.db.add(DocumentVersion(document_id=document.id, version_number=1,
+                original_name="Acme-approved.pdf", stored_name=source.name,
+                content_type="application/pdf", extension=".pdf", size_bytes=source.stat().st_size,
+                uploaded_by=self.designer.id))
+            self.version.is_final = True
+            self.version.is_locked = True
+            self.request.final_version_id = self.version.id
+            self.request.approved_at = datetime.utcnow()
+            quote = ClientQuotation(client_id=self.client.id, design_request_id=self.request.id,
+                sales_executive_id=self.sales.id, quotation_number="QT-AUTO-ATTACH", status="Draft")
+            self.db.add(quote); self.db.flush()
+            with patch.object(quotations, "DOCUMENT_STORAGE", Path(documents)), patch.object(quotations, "DESIGN_UPLOADS", Path(attachments)):
+                quotations.attach_approved_design(self.db, quote, self.request, self.sales)
+                self.db.flush()
+            linked = self.db.query(QuotationAttachment).filter_by(quotation_id=quote.id).one()
+            self.assertEqual(linked.original_name, "Acme-approved.pdf")
+            self.assertEqual((Path(attachments) / linked.stored_name).read_bytes(), source.read_bytes())
 
     def test_design_quotation_status_synchronizes_originating_lead(self):
         quote = ClientQuotation(client_id=self.client.id, design_request_id=self.request.id,

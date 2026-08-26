@@ -135,7 +135,8 @@ function Field({ label, wide, children }) {
   if (label === 'City *') {
     const countries = assignment.locationApi?.Country?.getAllCountries?.() || [];
     const country = countries.find((item)=>item.name===assignment.form.country);
-    const cities = country ? [...new Set(assignment.locationApi.State.getStatesOfCountry(country.isoCode).flatMap((state)=>assignment.locationApi.City.getCitiesOfState(country.isoCode,state.isoCode).map((city)=>city.name)))].sort() : [];
+    const states = country ? assignment.locationApi.State.getStatesOfCountry(country.isoCode) : [];
+    const cities = country ? [...new Set((states.length ? states.flatMap((state)=>assignment.locationApi.City.getCitiesOfState(country.isoCode,state.isoCode)) : assignment.locationApi.City.getCitiesOfCountry(country.isoCode)).map((city)=>city.name))].sort() : [];
     return <label><span>{label}</span><select required disabled={!country} value={assignment.form.city} onChange={(event)=>assignment.setForm({...assignment.form,city:event.target.value})}><option value="">{country?'Select city':'Select country first'}</option>{cities.map((city)=><option key={city}>{city}</option>)}</select></label>;
   }
   if (label === 'Assigned Executive *') return <label><span>{label}</span><select value={assignment.value} onChange={(event) => assignment.setValue(event.target.value)}><option value="">Not assigned</option>{assignment.executives.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>;

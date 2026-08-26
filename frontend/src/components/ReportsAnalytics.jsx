@@ -37,13 +37,14 @@ export default function ReportsAnalytics({user}){
   const manager=['Administrator','Admin','Sales Manager'].includes(user?.role);
   const hasFilter=name=>!options.available_filters?.length||options.available_filters.includes(name);
 
-  useEffect(()=>{Promise.all([axios.get(`${API}/catalog`,config()),axios.get(`${API}/filter-options`,config())]).then(([a,b])=>{setCatalog(a.data);setOptions(b.data);setSelected(a.data[0]?.key||'');}).catch(e=>setError(e.response?.data?.detail||'Unable to load the reports catalog.')).finally(()=>setLoading(false));},[]);
+  useEffect(()=>{Promise.all([axios.get(`${API}/catalog`,config()),axios.get(`${API}/filter-options`,config())]).then(([a,b])=>{setCatalog(a.data);setOptions(current=>({...b.data,countries:Array.from(new Set([...(current.countries||[]),...(b.data.countries||[])])).sort((x,y)=>x.localeCompare(y))}));setSelected(a.data[0]?.key||'');}).catch(e=>setError(e.response?.data?.detail||'Unable to load the reports catalog.')).finally(()=>setLoading(false));},[]);
   const loadHistory=useCallback(()=>axios.get(`${API}/history`,config()).then(x=>setHistory(x.data)).catch(()=>{}),[]);
   const loadSchedules=useCallback(()=>{if(manager)axios.get(`${API}/schedules`,config()).then(x=>setSchedules(x.data)).catch(()=>{});},[manager]);
   useEffect(()=>{loadHistory();loadSchedules();},[loadHistory,loadSchedules]);
   const run=useCallback(async(silent=false)=>{if(!selected)return;if(!silent)setLoading(true);setError('');try{const {data}=await axios.post(`${API}/run`,{report_key:selected,filters},config());setResult(data);}catch(e){setError(e.response?.data?.detail||'Unable to generate this report.');}finally{if(!silent)setLoading(false);}},[selected,filters]);
   useEffect(()=>{const timer=setTimeout(()=>run(true),250);return()=>clearTimeout(timer);},[filters,run]);
-  useEffect(()=>{const timer=setInterval(()=>run(true),300000);return()=>clearInterval(timer);},[run]);
+  useEffect(()=>{const timer=setInterval(()=>run(true),5000);return()=>clearInterval(timer);},[run]);
+  useEffect(()=>{let active=true;import('country-state-city').then(module=>{if(active)setOptions(current=>({...current,countries:Array.from(new Set([...(current.countries||[]),...module.Country.getAllCountries().map(item=>item.name)])).sort((a,b)=>a.localeCompare(b))}));}).catch(()=>{});return()=>{active=false};},[]);
   const grouped=useMemo(()=>catalog.reduce((all,item)=>({...all,[item.category]:[...(all[item.category]||[]),item]}),{}),[catalog]);
   const columns=useMemo(()=>{if(!result?.rows?.length)return[];const hidden=new Set(['id','executive_id','client_id','exhibition_id','archived']);return Object.keys(result.rows[0]).filter(x=>!hidden.has(x)).slice(0,10);},[result]);
   const exportReport=async(format)=>{setError('');try{const response=await axios.post(`${API}/export/${format}`,{report_key:selected,filters},{...config(),responseType:'blob'});const disposition=response.headers['content-disposition']||'';const name=disposition.match(/filename="?([^";]+)"?/)?.[1]||`report.${format}`;const url=URL.createObjectURL(response.data);const link=document.createElement('a');link.href=url;link.download=name;link.click();URL.revokeObjectURL(url);loadHistory();}catch(e){setError(e.response?.data?.detail||'Unable to export this report.');}};

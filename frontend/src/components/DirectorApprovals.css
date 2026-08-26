@@ -1,0 +1,47 @@
+.approval-list {
+  display: grid;
+  gap: 12px;
+}
+
+.approval-record {
+  border: 1px solid #dbe4f0;
+  border-left: 4px solid #2563eb;
+  border-radius: 10px;
+  padding: 16px;
+  background: #f8fafc;
+}
+
+.approval-record h4 {
+  margin: 0 0 12px;
+  color: #1d4ed8;
+}
+
+.approval-record dl {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+
+.approval-record dl > div {
+  display: grid;
+  grid-template-columns: 145px minmax(0, 1fr);
+  gap: 14px;
+  padding-top: 8px;
+  border-top: 1px solid #e2e8f0;
+}
+
+.approval-record dt {
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.approval-record dd {
+  margin: 0;
+  color: #172033;
+  font-weight: 650;
+}
+
+@media (max-width: 620px) {
+  .approval-record dl > div { grid-template-columns: 1fr; gap: 3px; }
+}

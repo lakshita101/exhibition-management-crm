@@ -1,3 +1,4 @@
+import json
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -13,8 +14,9 @@ from sqlalchemy import func
 from app.database import get_db
 from app.dependencies import require_role
 from app.document_service import register_external_document
-from app.models import (Client, ClientAttachment, ClientCommunication, ClientContact,
-                        ClientExhibition, ClientQuotation, Exhibition, Invoice, User)
+from app.models import (BusinessDocument, Client, ClientAttachment, ClientCommunication, ClientContact,
+                        ClientExhibition, ClientQuotation, DesignRequest, DesignVersion, DocumentVersion,
+                        Exhibition, Invoice, User)
 
 router = APIRouter(prefix="/api/clients", tags=["Client Management"])
 CLIENT_UPLOADS = Path(__file__).resolve().parents[2] / "client_uploads"
@@ -67,6 +69,7 @@ class ClientCreate(BaseModel):
     landline: str | None = None
     account_manager: str | None = None
     assigned_to: int | None = None
+    status: str = "Active"
 
 
 class ContactCreate(BaseModel):
@@ -190,6 +193,30 @@ def client_detail(client_id: int, user: User = Depends(require_role(["Sales Exec
     result["exhibitions"] = [{"id": link.id, "exhibition_id": exhibition.id, "name": exhibition.name, "notes": link.notes} for link, exhibition in db.query(ClientExhibition, Exhibition).join(Exhibition, Exhibition.id == ClientExhibition.exhibition_id).filter(ClientExhibition.client_id == client.id).all()]
     result["quotations"] = [{"id": q.id, "number": q.quotation_number, "amount": float(q.amount), "status": q.status, "issued_at": q.issued_at} for q in db.query(ClientQuotation).filter_by(client_id=client.id).order_by(ClientQuotation.issued_at.desc()).all()]
     result["payments"] = [{"id": i.id, "invoice_number": i.invoice_number, "amount": float(i.amount), "paid_amount": float(i.paid_amount), "status": i.status, "issued_at": i.issued_at} for i in db.query(Invoice).filter_by(client_id=client.id).order_by(Invoice.issued_at.desc()).all()]
+    result["approved_design"] = None
+    if client.client_type == "Design Client":
+        request = db.query(DesignRequest).filter(
+            DesignRequest.client_id == client.id, DesignRequest.final_version_id.isnot(None),
+            DesignRequest.approved_at.isnot(None),
+        ).order_by(DesignRequest.approved_at.desc()).first()
+        version = db.query(DesignVersion).filter_by(id=request.final_version_id).first() if request else None
+        if request and version:
+            try:
+                extra_ids = [int(value) for value in json.loads(version.extra_document_ids or "[]")]
+            except (TypeError, ValueError, json.JSONDecodeError):
+                extra_ids = []
+            document_ids = [version.document_id, *[value for value in extra_ids if value != version.document_id]]
+            files = []
+            for document_id in document_ids:
+                document = db.query(BusinessDocument).filter_by(id=document_id).first()
+                current = db.query(DocumentVersion).filter_by(document_id=document_id, version_number=document.current_version if document else 1).first()
+                if current:
+                    files.append({"document_id": document_id, "filename": current.original_name,
+                                  "content_type": current.content_type,
+                                  "can_preview": current.extension in {".pdf", ".jpg", ".jpeg", ".png"}})
+            result["approved_design"] = {"design_no": request.request_code, "version_id": version.id,
+                                         "version": version.version_number, "approved_at": request.approved_at,
+                                         "files": files}
     return result
 
 

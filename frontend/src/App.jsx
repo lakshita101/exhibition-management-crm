@@ -12,7 +12,7 @@ import './components/StatusColors.css';
 import './components/ContextualErrors.css';
 import './components/Module22UI.css';
 import { clearAuthStorage, revokeCurrentSession } from './authClient';
-import { loadBranding } from './brandingService';
+import { startRuntimeSettingsSync } from './brandingService';
 
 export default function App() {
   const [user, setUser] = useState(() => {
@@ -22,13 +22,13 @@ export default function App() {
   const [sessionMessage, setSessionMessage] = useState('');
 
   useEffect(() => {
-    loadBranding();
+    const stopSettingsSync=startRuntimeSettingsSync();
     const expired = (event) => {
       setSessionMessage(event.detail || 'Your session expired. Please sign in again.');
       setUser(null);
     };
     window.addEventListener('crm:session-expired', expired);
-    return () => window.removeEventListener('crm:session-expired', expired);
+    return () => {stopSettingsSync();window.removeEventListener('crm:session-expired', expired);};
   }, []);
 
   const handleLogout = async () => {

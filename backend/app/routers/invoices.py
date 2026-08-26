@@ -17,6 +17,7 @@ from app.routers.notifications import create_notification
 from app.models import (Booth, BoothAuditLog, BoothBooking, Client, ClientQuotation,
                         DesignRequest, Invoice, InvoiceAuditLog, InvoiceLineItem, InvoicePayment,
                         Lead, LeadActivity, QuotationLineItem, User)
+from app.settings_service import smtp_settings
 
 router = APIRouter(prefix="/api/invoices", tags=["Invoice Management"])
 ROLES = ["Sales Executive", "Sales Manager", "Finance Team", "Administrator"]
@@ -30,9 +31,9 @@ def money(value):
     return Decimal(value or 0).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
-def send_invoice_email(recipient, invoice, pdf_bytes):
-    host=os.getenv("SMTP_HOST");port=int(os.getenv("SMTP_PORT","587"));username=os.getenv("SMTP_USERNAME");password=os.getenv("SMTP_PASSWORD")
-    sender=os.getenv("SMTP_FROM_EMAIL") or username;use_tls=os.getenv("SMTP_USE_TLS","true").lower() in {"1","true","yes"};use_ssl=os.getenv("SMTP_USE_SSL","false").lower() in {"1","true","yes"}
+def send_invoice_email(db, recipient, invoice, pdf_bytes):
+    config=smtp_settings(db);host=config["host"];port=config["port"];username=config["username"];password=config["password"]
+    sender=config["sender"];use_tls=config["use_tls"];use_ssl=config["use_ssl"]
     if not host or not sender: raise RuntimeError("Email is not configured. Set SMTP_HOST and SMTP_FROM_EMAIL (plus SMTP credentials if required).")
     message=EmailMessage();message["From"]=sender;message["To"]=recipient;message["Subject"]=f"Invoice {invoice.invoice_number}"
     message.set_content(f"Please find invoice {invoice.invoice_number} attached. Payment is due on {invoice.due_date}.")
@@ -313,7 +314,7 @@ def send_invoice(invoice_id: int, user: User = Depends(require_role(["Finance Te
     if invoice.status != "Generated": raise HTTPException(status_code=409, detail="Only Generated invoices can be sent")
     client = db.query(Client).filter_by(id=invoice.client_id).first()
     if not client or not client.email: raise HTTPException(status_code=422, detail="The client does not have a registered email address")
-    try: send_invoice_email(client.email, invoice, invoice_document_bytes(db, invoice))
+    try: send_invoice_email(db, client.email, invoice, invoice_document_bytes(db, invoice))
     except Exception as exc: raise HTTPException(status_code=502, detail=f"Invoice email delivery failed: {exc}")
     invoice.sent_at = datetime.utcnow(); invoice.status = "Sent"; audit(db, invoice, user, "invoice_sent")
     sync_booth_from_invoice_sent(db, invoice, user)
