@@ -4,10 +4,11 @@ import bcrypt
 import jwt
 import uuid
 from dotenv import load_dotenv
+from app.config import application_secret
 
 load_dotenv()
 
-SECRET_KEY = os.getenv("SECRET_KEY", "development-only-secret-change-before-production-2026")
+SECRET_KEY = application_secret()
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "60"))
 REFRESH_TOKEN_EXPIRE_DAYS = int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", "7"))

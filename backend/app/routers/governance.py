@@ -28,13 +28,14 @@ from app.models import (
     SystemSetting, SystemTemplate, User,
 )
 from app.rbac import effective_permission_codes
+from app.config import data_path, settings_encryption_secret
 
 router = APIRouter(prefix="/api", tags=["Part 4 Governance"])
 ADMIN = Depends(require_permission("settings.update"))
 
 
 def encrypt_setting(value: object) -> str:
-    secret = os.getenv("SETTINGS_ENCRYPTION_KEY") or os.getenv("SECRET_KEY", "development-only-secret-change-before-production-2026")
+    secret = settings_encryption_secret()
     key = base64.urlsafe_b64encode(hashlib.sha256(secret.encode()).digest())
     return "fernet:" + Fernet(key).encrypt(json.dumps(value, default=str).encode()).decode()
 
@@ -303,7 +304,7 @@ def public_branding(db: Session = Depends(get_db)):
                      "default_page_size": setting_value(db, "preferences.default_page_size", 25)})
 
 
-BRANDING_DIR = Path(__file__).resolve().parents[2] / "branding_uploads"
+BRANDING_DIR = data_path("branding_uploads")
 
 
 @router.post("/admin/branding/logo", dependencies=[Depends(require_role(["Administrator"]))])
@@ -412,7 +413,7 @@ def update_template(template_id: int, payload: TemplatePayload, request: Request
     db.commit(); return response({"id": item.id, "version": item.version}, "Template updated")
 
 
-BACKUP_DIR = Path(os.getenv("BACKUP_DIR", Path(__file__).resolve().parents[2] / "backups"))
+BACKUP_DIR = Path(os.getenv("BACKUP_DIR", str(data_path("backups")))).expanduser().resolve()
 
 
 def _backup_database(db: Session, record: BackupRecord) -> None:

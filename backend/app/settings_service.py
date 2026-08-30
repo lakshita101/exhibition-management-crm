@@ -9,6 +9,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy.orm import Session
 
 from app.models import SystemSetting
+from app.config import settings_encryption_secret
 
 
 def get_plain_setting(db: Session, key: str, default=None):
@@ -19,7 +20,7 @@ def get_plain_setting(db: Session, key: str, default=None):
 
 
 def _settings_cipher():
-    secret = os.getenv("SETTINGS_ENCRYPTION_KEY") or os.getenv("SECRET_KEY", "development-only-secret-change-before-production-2026")
+    secret = settings_encryption_secret()
     return Fernet(base64.urlsafe_b64encode(hashlib.sha256(secret.encode()).digest()))
 
 

@@ -5,7 +5,7 @@ import './QuotationManagement.css';
 import './QuotationSplit.css';
 import SecureFilePreview from './SecureFilePreview';
 
-const API = 'http://localhost:8000/api/quotations';
+const API = '/api/quotations';
 const dateValue = (days = 0) => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
 const boothLine = { service: 'Booth Rental', description: '', quantity: 1, unit: 'Sq. m.', unit_price: 0, discount: 0, gst_rate: 18 };
 const designLine = { service: 'Graphics + Logo', description: '', quantity: 1, unit: 'Unit', unit_price: 0, discount: 0, gst_rate: 18 };
@@ -78,7 +78,7 @@ export default function QuotationManagement({ user }) {
   const pdf = async (quote, print = false) => { const { data } = await axios.get(`${API}/${quote.id}/${print ? 'print' : 'pdf'}`, { ...config(), responseType: 'blob' }); const url = URL.createObjectURL(data); if (print) window.open(url, '_blank'); else { const link = document.createElement('a'); link.href = url; link.download = `${quote.quote_number}.pdf`; link.click(); } setTimeout(() => URL.revokeObjectURL(url), 30000); };
   const openAttachment = (quote, attachment) => setPreviewFile({ name: attachment.name, content_type: attachment.content_type, url: `${API}/${quote.id}/attachments/${attachment.id}` });
   const downloadAttachment = async (quote, attachment) => { const { data } = await axios.get(`${API}/${quote.id}/attachments/${attachment.id}`, { ...config(), params: { download: true }, responseType: 'blob' }); const url=URL.createObjectURL(data),link=document.createElement('a');link.href=url;link.download=attachment.name;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000); };
-  const approvedDesignFile = async (file, download=false) => { if(!selectedDesignRequest)return;const url=`http://localhost:8000/api/designs/versions/${selectedDesignRequest.version_id}/file`;if(download){const {data}=await axios.get(url,{...config(),params:{document_id:file.document_id,download:true},responseType:'blob'});const objectUrl=URL.createObjectURL(data),link=document.createElement('a');link.href=objectUrl;link.download=file.filename;link.click();setTimeout(()=>URL.revokeObjectURL(objectUrl),1000);}else setPreviewFile({name:file.filename,content_type:file.content_type,url:`${url}?document_id=${file.document_id}`});};
+  const approvedDesignFile = async (file, download=false) => { if(!selectedDesignRequest)return;const url=`/api/designs/versions/${selectedDesignRequest.version_id}/file`;if(download){const {data}=await axios.get(url,{...config(),params:{document_id:file.document_id,download:true},responseType:'blob'});const objectUrl=URL.createObjectURL(data),link=document.createElement('a');link.href=objectUrl;link.download=file.filename;link.click();setTimeout(()=>URL.revokeObjectURL(objectUrl),1000);}else setPreviewFile({name:file.filename,content_type:file.content_type,url:`${url}?document_id=${file.document_id}`});};
   const send = (quote) => action(quote, 'send', { subject: `Quotation ${quote.quote_number}`, message: 'Please find your quotation attached.' });
   const updateLine = (index, key, value) => setForm((current) => ({ ...current, line_items: current.line_items.map((line, lineIndex) => lineIndex === index ? { ...line, [key]: value } : line) }));
   const total = form.line_items.reduce((sum, line) => { const base = Number(line.quantity) * Number(line.unit_price); const net = Math.max(0, base - Number(line.discount)); return sum + net + net * Number(line.gst_rate) / 100; }, 0) - Number(form.discount);

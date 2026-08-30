@@ -4,7 +4,7 @@ import { Eye, FileText, Plus, RefreshCw, Send, X } from 'lucide-react';
 import SecureFilePreview from './SecureFilePreview';
 import './CommunicationManagement.css';
 
-const API='http://localhost:8000/api/communications';
+const API='/api/communications';
 const blank=()=>({channel:'Email',message_type:'Quotation',client_id:'',recipient_name:'',recipient_address:'',subject:'',body:'',related_module:'',related_record_id:'',document_id:'',scheduled_at:'',meeting_start_at:'',meeting_end_at:'',send_now:true});
 const stamp=value=>value?new Date(`${value}Z`).toLocaleString():'—';
 const errorDetail=e=>{const detail=e.response?.data?.detail;return Array.isArray(detail)?detail.map(x=>x.msg.replace(/^Value error,\s*/,'')).join(' · '):detail||e.message||'Request failed.'};

@@ -20,6 +20,7 @@ from app.document_service import register_external_document
 from app.routers.notifications import create_notification
 from app.models import Client, ClientQuotation, DesignRequest, Invoice, Lead, LeadActivity, LeadAttachment, LeadAuditLog, LeadFollowUp, User
 from app.schemas import ActivityCreate, FollowUpComplete, FollowUpCreate, LeadAssignment, LeadCreate, LeadResponse, LeadUpdate
+from app.config import data_path
 
 router = APIRouter(prefix="/api/leads", tags=["Lead Management"])
 
@@ -33,7 +34,7 @@ STATUS_TRANSITIONS = {
     "Negotiation": {"Won", "Lost"}, "Won": set(), "Lost": set(), "Converted": set(),
     "Active": {"Contacted", "Follow-up", "Lost"},
 }
-ATTACHMENTS_DIRECTORY = Path(__file__).resolve().parents[2] / "lead_uploads"
+ATTACHMENTS_DIRECTORY = data_path("lead_uploads")
 ALLOWED_ATTACHMENTS = {"application/pdf", "image/jpeg", "image/png", "image/webp", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}
 
 

@@ -13,9 +13,10 @@ from app.dependencies import require_role
 from app.document_service import register_external_document
 from app.models import (Booth, BoothBooking, Client, Exhibition, ExhibitionAttachment,
                         ExhibitionExhibitor, ExhibitionRegistration, User)
+from app.config import data_path
 
 router = APIRouter(prefix="/api/exhibitions", tags=["Exhibition Management"])
-FILES = Path(__file__).resolve().parents[2] / "exhibition_uploads"
+FILES = data_path("exhibition_uploads")
 ALLOWED_FILES = {"application/pdf", "image/jpeg", "image/png", "image/webp"}
 ROLES = ["Sales Manager", "Sales Executive"]
 

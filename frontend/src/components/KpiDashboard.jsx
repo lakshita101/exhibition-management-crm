@@ -39,14 +39,14 @@ export default function KpiDashboard() {
     try {
       const token = localStorage.getItem('token') || sessionStorage.getItem('token');
       const params = { ...Object.fromEntries(Object.entries(filters).filter(([, value]) => value)), _t: Date.now() };
-      const result = await axios.get('http://localhost:8000/api/dashboard/kpis', { params, headers: { Authorization: `Bearer ${token}` } });
+      const result = await axios.get('/api/dashboard/kpis', { params, headers: { Authorization: `Bearer ${token}` } });
       setData(result.data.data);
     } catch (err) { setError(err.response?.data?.message || err.response?.data?.detail || 'Unable to load KPI dashboard'); }
     finally { setLoading(false); }
   }, [filters]);
   useEffect(() => {
     const token = localStorage.getItem('token') || sessionStorage.getItem('token');
-    axios.get('http://localhost:8000/api/dashboard/kpi-options', { headers: { Authorization: `Bearer ${token}` } }).then(r => setOptions(current => ({ ...r.data.data, countries: Array.from(new Set([...(current.countries || []), ...(r.data.data.countries || [])])).sort((a, b) => a.localeCompare(b)) }))).catch(() => {});
+    axios.get('/api/dashboard/kpi-options', { headers: { Authorization: `Bearer ${token}` } }).then(r => setOptions(current => ({ ...r.data.data, countries: Array.from(new Set([...(current.countries || []), ...(r.data.data.countries || [])])).sort((a, b) => a.localeCompare(b)) }))).catch(() => {});
   }, []);
   useEffect(() => {
     let active = true;

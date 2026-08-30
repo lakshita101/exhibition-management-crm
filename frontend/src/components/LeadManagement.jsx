@@ -4,7 +4,7 @@ import { Activity, Archive, CalendarClock, Download, Edit3, FileSpreadsheet, Pap
 import './LeadManagement.css';
 import LeadWorkflow from './LeadWorkflow';
 
-const API = 'http://localhost:8000/api/leads';
+const API = '/api/leads';
 const sources = ['Website', 'Walk-in', 'Referral', 'LinkedIn', 'Facebook', 'Instagram', 'Email Campaign', 'Telephone', 'Trade Show', 'Existing Client'];
 const statuses = ['New', 'Assigned', 'Contacted', 'Follow-up', 'Meeting Scheduled', 'Design Request', 'Design Approved', 'Negotiation', 'Won', 'Lost'];
 const filterStatuses = [...statuses, 'Converted'];

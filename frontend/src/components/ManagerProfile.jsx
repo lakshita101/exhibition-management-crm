@@ -4,7 +4,7 @@ import axios from 'axios';
 import './SalesManagerDashboard.css';
 
 const departments = ['', 'Management', 'Sales', 'Finance', 'Design'];
-const API_ROOT = 'http://localhost:8000';
+const API_ROOT = '';
 
 export default function ManagerProfile({ user, onUserUpdated }) {
   const [form, setForm] = useState({ name: user.name, email: user.email, department: user.department || '' });

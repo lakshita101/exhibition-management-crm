@@ -87,7 +87,7 @@ export default function LoginPage({ onLogin, sessionMessage = '' }) {
     setLoading(true);
 
     try {
-      const response = await axios.post('http://localhost:8000/auth/login', {
+      const response = await axios.post('/auth/login', {
         email: formData.email,
         password: formData.password,
         remember_me: formData.rememberMe,
@@ -135,7 +135,7 @@ export default function LoginPage({ onLogin, sessionMessage = '' }) {
     if (resetStep === 'email') {
       setResetLoading(true); setResetMessage('');
       try {
-        const { data } = await axios.post('http://localhost:8000/auth/forgot-password', { email: resetEmail });
+        const { data } = await axios.post('/auth/forgot-password', { email: resetEmail });
         setResetMessage(data.message); setResetStep('code');
       } catch (err) { setResetMessage(err.response?.data?.detail || 'Unable to send verification code.'); }
       finally { setResetLoading(false); }
@@ -145,7 +145,7 @@ export default function LoginPage({ onLogin, sessionMessage = '' }) {
       if (!/^\d{6}$/.test(verificationCode)) { setResetMessage('Enter the 6-digit code from your email.'); return; }
       setResetLoading(true); setResetMessage('');
       try {
-        const { data } = await axios.post('http://localhost:8000/auth/verify-reset-code', { email: resetEmail, code: verificationCode });
+        const { data } = await axios.post('/auth/verify-reset-code', { email: resetEmail, code: verificationCode });
         setResetToken(data.reset_token); setResetMessage(data.message); setResetStep('password');
       } catch (err) { setResetMessage(err.response?.data?.detail || 'Unable to verify the code.'); }
       finally { setResetLoading(false); }
@@ -162,7 +162,7 @@ export default function LoginPage({ onLogin, sessionMessage = '' }) {
     setResetLoading(true);
     setResetMessage('');
     try {
-      const { data } = await axios.post('http://localhost:8000/auth/reset-password', {
+      const { data } = await axios.post('/auth/reset-password', {
         token: resetToken,
         new_password: newPassword,
       });

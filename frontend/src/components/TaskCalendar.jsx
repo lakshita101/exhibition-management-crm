@@ -2,7 +2,7 @@ import { useCallback,useEffect,useMemo,useState } from 'react';
 import axios from 'axios';
 import { CalendarDays,CheckCircle2,Download,Plus,X } from 'lucide-react';
 import './TaskCalendar.css';
-const API='http://localhost:8000/api/tasks';
+const API='/api/tasks';
 const localValue=(date=new Date())=>{const d=new Date(date.getTime()-date.getTimezoneOffset()*60000);return d.toISOString().slice(0,16)};
 const blank=()=>({title:'',description:'',task_type:'Call',priority:'Medium',assigned_to:'',start_at:localValue(),due_at:localValue(new Date(Date.now()+3600000)),reminder_at:'',lead_id:'',client_id:'',exhibition_id:''});
 export default function TaskCalendar({user}){const [tasks,setTasks]=useState([]);const [options,setOptions]=useState({types:[],priorities:[],employees:[],leads:[],clients:[],exhibitions:[]});const [view,setView]=useState('Agenda');const [priority,setPriority]=useState('');const [type,setType]=useState('');const [form,setForm]=useState(blank());const [editing,setEditing]=useState(null);const [show,setShow]=useState(false);const [message,setMessage]=useState('');const [error,setError]=useState('');const config=useCallback(()=>({headers:{Authorization:`Bearer ${localStorage.getItem('token')||sessionStorage.getItem('token')}`}}),[]);const load=useCallback(async()=>{try{const [list,opts]=await Promise.all([axios.get(API,{...config(),params:{priority:priority||undefined,task_type:type||undefined}}),axios.get(`${API}/options`,config())]);setTasks(list.data);setOptions(opts.data);setError('')}catch(e){setError(e.response?.data?.detail||'Unable to load tasks.')}},[config,priority,type]);useEffect(()=>{const first=setTimeout(load,0);const timer=setInterval(load,5000);return()=>{clearTimeout(first);clearInterval(timer)}},[load]);

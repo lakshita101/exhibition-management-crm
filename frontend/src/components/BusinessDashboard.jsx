@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import './BusinessDashboard.css';
 
-const API_URL = 'http://localhost:8000/api/dashboard/summary';
+const API_URL = '/api/dashboard/summary';
 const emptyData = {
   sales: {}, customers: {}, exhibitions_summary: {}, financial: {}, tasks: {}, charts: {}, exhibitions: [],
 };

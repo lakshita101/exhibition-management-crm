@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { CheckCircle2, CircleDotDashed, RefreshCw, TrendingUp, UserCheck, Users, XCircle } from 'lucide-react';
 import axios from 'axios';
 
-const API_URL = 'http://localhost:8000/api/admin/dashboard/leads/summary';
+const API_URL = '/api/admin/dashboard/leads/summary';
 
 export default function LeadSalesSummary() {
   const [filters, setFilters] = useState({ startDate: '', endDate: '', exhibition: 'all' });

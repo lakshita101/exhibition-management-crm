@@ -6,7 +6,7 @@ import './ExhibitionContextError.css';
 import SecureFilePreview from './SecureFilePreview';
 import './AttachmentActions.css';
 
-const API='http://localhost:8000/api/exhibitions';
+const API='/api/exhibitions';
 const blank={name:'',industry:'',organizer:'',venue:'',country:'',state:'',city:'',hall_number:'',start_date:'',end_date:'',registration_deadline:'',description:''};
 const statusOptions=['Upcoming','Ongoing','Completed','Cancelled'];
 

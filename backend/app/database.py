@@ -3,11 +3,12 @@ import re
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker, declarative_base
 from dotenv import load_dotenv
+from app.config import data_path
 
 load_dotenv()
 
 # Fallback to SQLite if DATABASE_URL isn't specified in .env
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./auth_app.db")
+DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{data_path('auth_app.db')}")
 
 # connect_args is needed only for SQLite
 engine_kwargs = {"connect_args": {"check_same_thread": False}} if DATABASE_URL.startswith("sqlite") else {}

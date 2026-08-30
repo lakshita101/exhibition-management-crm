@@ -1,6 +1,6 @@
 # Globesctive CRM setup
 
-These steps run the complete CRM locally on a new macOS, Linux, or Windows device. The frontend and backend must both run on the same device because the development configuration uses `localhost`.
+These steps run the complete CRM locally on a new macOS, Linux, or Windows device. Local development uses a Vite proxy to connect the browser to the backend; production uses same-origin relative API routes behind a reverse proxy.
 
 ## 1. Install prerequisites
 
@@ -64,6 +64,9 @@ For a basic local installation, keep:
 
 ```env
 PUBLIC_API_URL=http://localhost:8000
+CORS_ALLOWED_ORIGINS=http://localhost:5173
+APP_ENV=development
+APP_DATA_DIR=.
 DATABASE_URL=sqlite:///./auth_app.db
 ACCESS_TOKEN_EXPIRE_MINUTES=60
 ENFORCE_HTTPS=false
@@ -242,7 +245,7 @@ cd frontend
 npm run build
 ```
 
-The optimized frontend is written to `frontend/dist`. Production deployment additionally requires HTTPS, a production PostgreSQL database, Nginx or another reverse proxy, production file storage, secure SMTP credentials, backups, and replacement of the development `localhost` URLs.
+The optimized frontend is written to `frontend/dist`. For production, serve it with HTTPS and route `/api`, `/auth`, `/uploads`, `/branding-files`, and `/client-files` to the backend on the same public origin. Configure `APP_ENV=production`, `PUBLIC_API_URL`, `CORS_ALLOWED_ORIGINS`, a PostgreSQL `DATABASE_URL`, a durable `APP_DATA_DIR`, a separate durable `BACKUP_DIR`, strong `SECRET_KEY` and `SETTINGS_ENCRYPTION_KEY` values, and `INITIAL_ADMIN_PASSWORD` through your deployment secret manager. Localhost values remain confined to development defaults and examples.
 
 ## Troubleshooting
 

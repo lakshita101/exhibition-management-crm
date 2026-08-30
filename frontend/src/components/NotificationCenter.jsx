@@ -4,7 +4,7 @@ import { Bell, CheckCheck, Mail, Settings, X } from 'lucide-react';
 import './NotificationCenter.css';
 import './NotificationCenterRead.css';
 
-const API='http://localhost:8000/api/notifications';
+const API='/api/notifications';
 const age=value=>{const seconds=Math.max(1,(Date.now()-new Date(`${value}Z`).getTime())/1000);if(seconds<60)return 'Just now';if(seconds<3600)return `${Math.floor(seconds/60)}m ago`;if(seconds<86400)return `${Math.floor(seconds/3600)}h ago`;return `${Math.floor(seconds/86400)}d ago`};
 
 export default function NotificationCenter(){

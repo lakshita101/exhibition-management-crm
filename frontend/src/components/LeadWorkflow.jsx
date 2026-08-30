@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import axios from 'axios';
 import { Check, ChevronDown, Download, Paperclip, X } from 'lucide-react';
 
-const API = 'http://localhost:8000/api/leads';
+const API = '/api/leads';
 const steps = [
   { label: 'Lead Created', types: ['Lead Created'] },
   { label: 'Assigned', types: ['Assignment'] },
@@ -99,7 +99,7 @@ export default function LeadWorkflow({ lead: initialLead, executives, config, on
   const createDesignRequest = async () => {
     setError('');
     try {
-      await axios.post(`http://localhost:8000/api/designs/from-lead/${lead.id}`, { requirements: summary || lead.notes || 'Design brief to be completed' }, config());
+      await axios.post(`/api/designs/from-lead/${lead.id}`, { requirements: summary || lead.notes || 'Design brief to be completed' }, config());
       setSummary('');
       await refresh();
     } catch (requestError) { setError(requestError.response?.data?.detail || 'Unable to create design request.'); }

@@ -6,7 +6,7 @@ import './BoothAttachmentPreview.css';
 import './BoothLocalErrors.css';
 import SecureFilePreview from './SecureFilePreview';
 
-const API='http://localhost:8000/api/booths';
+const API='/api/booths';
 const blank={exhibition_id:'',hall_number:'',booth_number:'',category_id:'',width:'',length:'',price_per_sqm:'',gst_rate:'18',discount:'0',discount_mode:'Amount',is_published:true};
 const availability=['Available','Reserved','Booked','Payment Pending','Confirmed','Occupied','Cancelled','Completed'];
 const currency=new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2});

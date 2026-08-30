@@ -17,9 +17,10 @@ from app.document_service import register_external_document
 from app.models import (BusinessDocument, Client, ClientAttachment, ClientCommunication, ClientContact,
                         ClientExhibition, ClientQuotation, DesignRequest, DesignVersion, DocumentVersion,
                         Exhibition, Invoice, User)
+from app.config import data_path
 
 router = APIRouter(prefix="/api/clients", tags=["Client Management"])
-CLIENT_UPLOADS = Path(__file__).resolve().parents[2] / "client_uploads"
+CLIENT_UPLOADS = data_path("client_uploads")
 ALLOWED = {"application/pdf", "image/jpeg", "image/png", "image/webp",
            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
 

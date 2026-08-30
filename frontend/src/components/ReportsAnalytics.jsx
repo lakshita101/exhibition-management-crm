@@ -3,7 +3,7 @@ import axios from 'axios';
 import { BarChart3, CalendarClock, Download, FileClock, Printer, RefreshCw } from 'lucide-react';
 import './ReportsAnalytics.css';
 
-const API='http://localhost:8000/api/reports';
+const API='/api/reports';
 const emptyFilters={date_from:'',date_to:'',exhibition_id:'',sales_executive_id:'',client_id:'',industry:'',country:'',lead_source:'',payment_status:''};
 const config=()=>({headers:{Authorization:`Bearer ${localStorage.getItem('token')||sessionStorage.getItem('token')}`}});
 const money=new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2});

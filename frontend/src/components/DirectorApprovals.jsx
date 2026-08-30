@@ -12,8 +12,8 @@ export default function DirectorApprovals() {
     setError('');
     try {
       const [quoteResponse, designResponse] = await Promise.all([
-        axios.get('http://localhost:8000/api/quotations', { headers: headers(), params: { status_filter: 'Pending Approval', _t: Date.now() } }),
-        axios.get('http://localhost:8000/api/designs', { headers: headers(), params: { _t: Date.now() } }),
+        axios.get('/api/quotations', { headers: headers(), params: { status_filter: 'Pending Approval', _t: Date.now() } }),
+        axios.get('/api/designs', { headers: headers(), params: { _t: Date.now() } }),
       ]);
       setQuotes(quoteResponse.data);
       setDesigns(designResponse.data.filter(item => ['Client Review', 'Client Approval'].includes(item.status)));

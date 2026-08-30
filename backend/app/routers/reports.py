@@ -27,6 +27,7 @@ from app.models import (Booth, BoothBooking, Client, ClientExhibition, ClientQuo
 from app.routers.invoices import simple_pdf
 from app.routers.leads import build_xlsx
 from app.settings_service import get_plain_setting, smtp_settings
+from app.config import data_path
 
 router = APIRouter(prefix="/api/reports", tags=["Reports & Analytics"])
 ROLES = ["Administrator", "Managing Director", "Sales Manager", "Sales Executive", "Finance Team", "Design Team"]
@@ -39,7 +40,7 @@ def branding_details(db: Session):
     logo = get_plain_setting(db, "branding.logo_url", None)
     logo_data = None
     if logo and str(logo).startswith("/branding-files/"):
-        path = Path(__file__).resolve().parents[2] / "branding_uploads" / Path(str(logo)).name
+        path = data_path("branding_uploads") / Path(str(logo)).name
         if path.is_file():
             mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
             logo_data = f"data:{mime};base64,{base64.b64encode(path.read_bytes()).decode()}"

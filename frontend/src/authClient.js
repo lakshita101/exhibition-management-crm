@@ -31,7 +31,7 @@ export async function refreshAccessToken() {
   const storage = authStorage();
   const refreshToken = storage?.getItem('refresh_token');
   if (!storage || !refreshToken) throw new Error('No refresh session is available.');
-  refreshPromise = authTransport.post('http://localhost:8000/auth/refresh', { refresh_token: refreshToken })
+  refreshPromise = authTransport.post('/auth/refresh', { refresh_token: refreshToken })
     .then(({ data }) => {
       storage.setItem('token', data.access_token);
       if (data.refresh_token) storage.setItem('refresh_token', data.refresh_token);
@@ -91,7 +91,7 @@ export async function revokeCurrentSession() {
   const refreshToken = authStorage()?.getItem('refresh_token');
   if (!refreshToken) return;
   try {
-    await authTransport.post('http://localhost:8000/auth/logout', { refresh_token: refreshToken });
+    await authTransport.post('/auth/logout', { refresh_token: refreshToken });
   } catch {
     // A local logout still succeeds if the backend is temporarily unavailable.
   }

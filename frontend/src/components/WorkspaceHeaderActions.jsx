@@ -6,7 +6,7 @@ import './Module22UI.css';
 export default function WorkspaceHeaderActions({ user, onProfile, onSettings, onLogout }) {
   const [query, setQuery] = useState('');
   const [searchMessage, setSearchMessage] = useState('');
-  const photoUrl = user?.profile_photo ? `http://localhost:8000${user.profile_photo}` : null;
+  const photoUrl = user?.profile_photo ? `${user.profile_photo}` : null;
 
   const searchPage = (event) => {
     event.preventDefault();

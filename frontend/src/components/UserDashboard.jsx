@@ -22,13 +22,13 @@ export default function UserDashboard({ user, onLogout, onUserUpdated }) {
   const [cropZoom, setCropZoom] = useState(1);
 
   const request = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('token') || sessionStorage.getItem('token')}` } });
-  const photoUrl = user.profile_photo ? `http://localhost:8000${user.profile_photo}` : null;
+  const photoUrl = user.profile_photo ? `${user.profile_photo}` : null;
 
   const saveProfile = async (event) => {
     event.preventDefault();
     setSaving(true); setMessage(''); setError('');
     try {
-      const { data } = await axios.patch('http://localhost:8000/auth/me', profile, request());
+      const { data } = await axios.patch('/auth/me', profile, request());
       onUserUpdated(data);
       setProfile({ name: data.name, email: data.email, department: data.department || '' });
       setMessage('Profile updated successfully.');
@@ -68,7 +68,7 @@ export default function UserDashboard({ user, onLogout, onUserUpdated }) {
       if (!croppedBlob) throw new Error('Unable to crop the selected image.');
       const formData = new FormData();
       formData.append('photo', new File([croppedBlob], 'profile-photo.jpg', { type: 'image/jpeg' }));
-      const { data } = await axios.post('http://localhost:8000/auth/me/profile-photo', formData, request());
+      const { data } = await axios.post('/auth/me/profile-photo', formData, request());
       onUserUpdated(data);
       URL.revokeObjectURL(photoToCrop.preview);
       setPhotoToCrop(null);
@@ -81,7 +81,7 @@ export default function UserDashboard({ user, onLogout, onUserUpdated }) {
   const removePhoto = async () => {
     setUploading(true); setMessage(''); setError('');
     try {
-      const { data } = await axios.delete('http://localhost:8000/auth/me/profile-photo', request());
+      const { data } = await axios.delete('/auth/me/profile-photo', request());
       onUserUpdated(data);
       setMessage('Profile photo removed.');
     } catch (requestError) {

@@ -1,4 +1,4 @@
-const API='http://localhost:8000';
+const API='';
 let cached=null;
 
 export function applyBrandColor(value){

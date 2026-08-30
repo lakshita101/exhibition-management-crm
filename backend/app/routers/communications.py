@@ -22,6 +22,7 @@ from app.dependencies import get_current_user, require_role
 from app.models import (BusinessDocument, Client, CommunicationDeliveryLog,
                         DocumentVersion, Invoice, OutboundCommunication, SecureDocumentLink, SystemTemplate, User)
 from app.settings_service import smtp_settings, whatsapp_settings
+from app.config import data_path, public_api_url
 
 router = APIRouter(prefix="/api/communications", tags=["Communication Management"])
 public_router = APIRouter(prefix="/api/shared-documents", tags=["Secure Document Sharing"])
@@ -30,7 +31,7 @@ EMAIL_TYPES = ["Quotation", "Invoice", "Follow-up Reminder", "Payment Reminder",
 WHATSAPP_TYPES = ["Booking Confirmation", "Payment Reminder", "Exhibition Update", "Document Link", "Customer Support"]
 STATUSES = ["Draft", "Scheduled", "Queued", "Sending", "Sent", "Delivered", "Read", "Failed", "Cancelled"]
 FINANCE_TYPES = {"Invoice", "Payment Reminder"}
-DOCUMENT_STORAGE = Path(__file__).resolve().parents[2] / "document_storage"
+DOCUMENT_STORAGE = data_path("document_storage")
 
 
 class MessagePayload(BaseModel):
@@ -107,7 +108,7 @@ def secure_link(db, document_id, user_id, hours=72):
     raw = secrets.token_urlsafe(32); digest = hashlib.sha256(raw.encode()).hexdigest()
     db.add(SecureDocumentLink(token_hash=digest, document_id=document.id, created_by=user_id,
                               expires_at=datetime.utcnow()+timedelta(hours=hours), max_downloads=5))
-    base = os.getenv("PUBLIC_API_URL", "http://localhost:8000").rstrip("/")
+    base = public_api_url()
     return f"{base}/api/shared-documents/{raw}"
 
 
@@ -232,7 +233,7 @@ def options(user:User=Depends(require_role(ROLES)),db:Session=Depends(get_db)):
             "documents":[{"id":x.id,"name":x.name,"code":x.document_code,
                           "filename":(v.original_name if (v:=db.query(DocumentVersion).filter_by(document_id=x.id,version_number=x.current_version).first()) else None),
                           "content_type":v.content_type if v else None,"can_preview":bool(v and v.extension in {".pdf",".jpg",".jpeg",".png"}),
-                          "preview_url":f"http://localhost:8000/api/documents/{x.id}/preview"}
+                          "preview_url":f"{public_api_url()}/api/documents/{x.id}/preview"}
                          for x in db.query(BusinessDocument).filter_by(is_archived=False).order_by(BusinessDocument.name).all()],
             "message_templates":[{"id":x.id,"name":x.name,"subject":x.subject,"body":x.body}
                                  for x in db.query(SystemTemplate).filter_by(template_type="Message",is_active=True).order_by(SystemTemplate.name).all()]}

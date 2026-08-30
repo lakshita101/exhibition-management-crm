@@ -1,4 +1,3 @@
-from pathlib import Path
 from threading import Event, Thread
 
 from fastapi import FastAPI, Depends, HTTPException, Request
@@ -13,6 +12,7 @@ from app.routers import admin, auth, booths, clients, communications, dashboard,
 from app.dependencies import require_role
 from app.rbac import seed_rbac
 from app.security import SecurityMiddleware
+from app.config import cors_allowed_origins, data_path, initial_admin_password
 
 reservation_expiry_stop = Event()
 
@@ -22,20 +22,20 @@ apply_compatibility_migrations()
 
 app = FastAPI(title="Globesctive CRM API", version="4.0")
 app.add_middleware(SecurityMiddleware)
-uploads_directory = Path(__file__).resolve().parent / "uploads"
-uploads_directory.mkdir(exist_ok=True)
+uploads_directory = data_path("uploads")
+uploads_directory.mkdir(parents=True, exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=uploads_directory), name="uploads")
-branding_uploads_directory = Path(__file__).resolve().parent / "branding_uploads"
-branding_uploads_directory.mkdir(exist_ok=True)
+branding_uploads_directory = data_path("branding_uploads")
+branding_uploads_directory.mkdir(parents=True, exist_ok=True)
 app.mount("/branding-files", StaticFiles(directory=branding_uploads_directory), name="branding-files")
-client_uploads_directory = Path(__file__).resolve().parent / "client_uploads"
-client_uploads_directory.mkdir(exist_ok=True)
+client_uploads_directory = data_path("client_uploads")
+client_uploads_directory.mkdir(parents=True, exist_ok=True)
 app.mount("/client-files", StaticFiles(directory=client_uploads_directory), name="client-files")
 
 # Configure CORS for React integration
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=cors_allowed_origins(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -87,7 +87,7 @@ def seed_db():
             admin_user = User(
                 name="Admin User",
                 email="admin@example.com",
-                password_hash=hash_password("admin123"),
+                password_hash=hash_password(initial_admin_password()),
                 department="Management",
                 role_id=admin_role.id
             )

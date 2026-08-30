@@ -4,7 +4,7 @@ import { Archive, Download, Eye, FileText, History, Plus, RotateCcw, Search, Upl
 import './DocumentManagement.css';
 import SecureFilePreview from './SecureFilePreview';
 
-const API='http://localhost:8000/api/documents';
+const API='/api/documents';
 const empty=()=>({name:'',document_type:'Quotation',description:'',tags:'',related_module:'General',related_record_id:'',client_id:'',attachment:null});
 const size=value=>value>1048576?`${(value/1048576).toFixed(1)} MB`:`${Math.max(1,Math.round(value/1024))} KB`;
 

@@ -8,8 +8,9 @@ from app.models import (
     Booth, BoothAttachment, BusinessDocument, Client, ClientAttachment,
     DocumentAuditLog, DocumentVersion, ExhibitionAttachment, LeadAttachment,
 )
+from app.config import DATA_DIR, data_path
 
-DOCUMENT_STORAGE = Path(__file__).resolve().parents[1] / "document_storage"
+DOCUMENT_STORAGE = data_path("document_storage")
 DOCUMENT_STORAGE.mkdir(parents=True, exist_ok=True)
 SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".jpg", ".jpeg", ".png", ".zip"}
 
@@ -77,7 +78,7 @@ def archive_external_document(db: Session, source_kind: str, source_id: int):
 def reconcile_uploaded_documents(db: Session) -> int:
     """Register module uploads in the central library without duplicating files."""
     before = db.query(BusinessDocument).count()
-    base = Path(__file__).resolve().parents[1]
+    base = DATA_DIR
     for attachment in db.query(LeadAttachment).all():
         client = db.query(Client).filter(Client.converted_from_lead_id == attachment.lead_id).first()
         register_external_document(

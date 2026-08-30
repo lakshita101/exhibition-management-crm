@@ -16,9 +16,10 @@ from app.audit import record_audit
 from app import schemas, utils, dependencies
 from app.settings_service import validate_password
 from app.settings_service import smtp_settings
+from app.config import application_secret, data_path
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
-UPLOADS_DIRECTORY = Path(__file__).resolve().parents[2] / "uploads"
+UPLOADS_DIRECTORY = data_path("uploads")
 
 MAX_CONSECUTIVE_LOGIN_FAILURES = 5
 ACCOUNT_LOCK_DURATION = timedelta(minutes=30)
@@ -27,7 +28,7 @@ RESET_CODE_MAX_ATTEMPTS = 5
 
 
 def _reset_hash(value: str) -> str:
-    secret = os.getenv("SECRET_KEY", "development-only-secret-change-before-production-2026")
+    secret = application_secret()
     return hashlib.sha256(f"{secret}:{value}".encode()).hexdigest()
 
 

@@ -19,11 +19,12 @@ from app.routers.notifications import create_notification, notify_managers
 from app.models import (Booth, BoothAttachment, BoothAuditLog, BoothBooking, BoothCategory,
                         Client, ClientQuotation, Exhibition, Invoice, QuotationLineItem,
                         QuotationStatusHistory, User)
+from app.config import data_path
 
 router = APIRouter(prefix="/api/booths", tags=["Booth & Stall Management"])
 ROLES = ["Sales Manager", "Sales Executive", "Administrator"]
 MANAGERS = ["Sales Manager", "Administrator"]
-FILES = Path(__file__).resolve().parents[2] / "booth_uploads"
+FILES = data_path("booth_uploads")
 CATEGORIES = ["Shell Scheme Booth", "Bare Space Booth", "Premium Booth", "Corner Booth", "Island Booth", "Pavilion Booth", "Outdoor Booth", "Custom Designed Booth"]
 ACTIVE_BOOKING_STATUSES = {"Reserved", "Payment Pending", "Booked", "Confirmed", "Occupied"}
 ALLOWED = {"application/pdf", "image/jpeg", "image/png", "image/webp"}

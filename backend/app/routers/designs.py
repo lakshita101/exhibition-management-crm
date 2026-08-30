@@ -29,6 +29,7 @@ from app.models import (
     DocumentVersion, Exhibition, Lead, LeadActivity, User,
 )
 from app.settings_service import smtp_settings
+from app.config import data_path, public_api_url
 router = APIRouter(prefix="/api/designs", tags=["Design Team"])
 public_router = APIRouter(prefix="/api/design-review", tags=["Design Client Review"])
 STAGES = ["New Request", "Brief Received", "Assigned", "Concept Design", "Internal Review", "Client Review", "Revision", "Client Approval"]
@@ -36,7 +37,7 @@ FILE_TYPES = ["3D Render", "2D Layout", "Floor Plan", "Elevation", "Electrical D
 DESIGN_TASK_TYPES = ["3D Render", "2D Layout", "Floor Plan", "Electrical Drawing", "Artwork", "Elevation", "Production Drawing", "Material Specification", "Other"]
 EXTENSIONS = {".pdf", ".docx", ".xlsx", ".jpg", ".jpeg", ".png", ".zip"}
 MIME_TYPES = {".pdf":"application/pdf", ".docx":"application/vnd.openxmlformats-officedocument.wordprocessingml.document", ".xlsx":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".jpg":"image/jpeg", ".jpeg":"image/jpeg", ".png":"image/png", ".zip":"application/zip"}
-STORAGE = Path(__file__).resolve().parents[2] / "document_storage"
+STORAGE = data_path("document_storage")
 MAX_BYTES = 20 * 1024 * 1024
 
 
@@ -618,7 +619,7 @@ def send_client(request_id:int,background_tasks:BackgroundTasks,user:User=Depend
         token_hash=hashlib.sha256(raw_token.encode()).hexdigest(),recipient=row.client.email,
         expires_at=datetime.utcnow()+timedelta(days=7))
     db.add(token)
-    public_base=os.getenv("PUBLIC_API_URL","http://localhost:8000").rstrip("/")
+    public_base=public_api_url()
     review_url=f"{public_base}/api/design-review/{raw_token}"
     version.status="Client Reviewing";add_stage(db,row,"Client Review",user,notes=f"Version {version.version_number} sent for client review")
     row.client.workflow_stage="Client Review"

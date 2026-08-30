@@ -3,7 +3,7 @@ import axios from 'axios';
 import './DesignTeamDashboard.css';
 import { attachAuthInterceptors } from '../authClient';
 
-const api=axios.create({baseURL:'http://localhost:8000/api/designs'});
+const api=axios.create({baseURL:'/api/designs'});
 attachAuthInterceptors(api);
 const errorText=e=>e.response?.data?.message||e.response?.data?.detail||'Unable to complete this design action.';
 

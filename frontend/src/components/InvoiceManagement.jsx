@@ -4,7 +4,7 @@ import { Download, FilePlus2, ReceiptText, X } from 'lucide-react';
 import './InvoiceManagement.css';
 import './InvoiceContextError.css';
 
-const API='http://localhost:8000/api/invoices';
+const API='/api/invoices';
 const LINE_ITEM_SERVICES=['Booth Rental','Fabrication','Graphics','Furniture','Lighting','Electricity','Internet','Cleaning','Security','Logistics','Additional Services'];
 const today=()=>new Date().toISOString().slice(0,10);
 const after=(days)=>new Date(Date.now()+days*86400000).toISOString().slice(0,10);

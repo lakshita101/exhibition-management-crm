@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.dependencies import require_role
 from app.models import BusinessDocument, Client, DocumentAuditLog, DocumentVersion, User
+from app.config import data_path
 
 router = APIRouter(prefix="/api/documents", tags=["Document Management"])
 ROLES = ["Sales Executive", "Sales Manager", "Finance Team", "Design Team", "Administrator", "Managing Director"]
@@ -25,8 +26,8 @@ MIME_TYPES = {
     ".jpeg": "image/jpeg", ".png": "image/png", ".zip": "application/zip",
 }
 FINANCE_TYPES = {"Invoice", "Contract", "Payment Receipt"}
-STORAGE = Path(__file__).resolve().parents[2] / "document_storage"
-STORAGE.mkdir(exist_ok=True)
+STORAGE = data_path("document_storage")
+STORAGE.mkdir(parents=True, exist_ok=True)
 
 
 def max_bytes():

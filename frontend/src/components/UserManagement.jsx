@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { KeyRound, Pencil, Plus, Power, Trash2, Users } from 'lucide-react';
 import axios from 'axios';
 
-const API_URL = 'http://localhost:8000/api/admin/users';
+const API_URL = '/api/admin/users';
 const emptyForm = { name: '', email: '', password: '', department: '', role: '' };   // ← CHANGED (role default was 'User', now empty)
 const ROLES_BY_DEPARTMENT = {
   Management: ['Administrator', 'Managing Director'],

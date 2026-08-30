@@ -24,6 +24,7 @@ from app.models import (Booth, BoothAuditLog, BoothBooking, BusinessDocument, Cl
                         QuotationAttachment, QuotationResponseToken, QuotationStatusHistory, User)
 from app.routers.notifications import create_notification, notify_managers
 from app.settings_service import smtp_settings
+from app.config import data_path, public_api_url
 
 router = APIRouter(prefix="/api/quotations", tags=["Quotation Management"])
 public_router = APIRouter(prefix="/api/quotation-response", tags=["Quotation Client Response"])
@@ -31,9 +32,9 @@ ROLES = ["Sales Executive", "Sales Manager", "Managing Director", "Administrator
 SERVICES = ["Booth Rental", "Fabrication", "Graphics + Logo", "Manpower", "Transportation", "Booth Pictures / Design", "Furniture", "Lighting", "Electricity", "Internet", "Cleaning", "Security", "Logistics", "Additional Services", "Others"]
 DESIGN_SERVICES = ["Booth Rental", "Booth Pictures / Design", "Graphics + Logo", "TV / LED", "Counters", "Display Units", "Reception Desk", "Meeting Rooms", "Storage", "Lighting", "Furniture", "Special Structures", "Fabrication", "Electricity", "Internet", "Cleaning", "Security", "Logistics", "Additional Services", "Others"]
 ALL_SERVICES = set(SERVICES) | set(DESIGN_SERVICES)
-DESIGN_UPLOADS = Path(__file__).resolve().parents[2] / "quotation_uploads"
-DESIGN_UPLOADS.mkdir(exist_ok=True)
-DOCUMENT_STORAGE = Path(__file__).resolve().parents[2] / "document_storage"
+DESIGN_UPLOADS = data_path("quotation_uploads")
+DESIGN_UPLOADS.mkdir(parents=True, exist_ok=True)
+DOCUMENT_STORAGE = data_path("document_storage")
 DESIGN_FILE_TYPES = {"application/pdf", "image/jpeg", "image/png", "image/webp"}
 
 
@@ -438,7 +439,7 @@ def send_quote(quote_id:int,payload:DeliveryPayload,user:User=Depends(require_ro
     if quote.status!="Approved": raise HTTPException(status_code=409,detail="Only Approved quotations can be sent")
     client=db.query(Client).filter_by(id=quote.client_id).first();recipient=client.email if client else None
     if not recipient: raise HTTPException(status_code=422,detail="The client does not have a registered email address")
-    raw_token=secrets.token_urlsafe(32);token_hash=hashlib.sha256(raw_token.encode()).hexdigest();public_base=os.getenv("PUBLIC_API_URL","http://localhost:8000").rstrip("/");response_url=f"{public_base}/api/quotation-response/{raw_token}"
+    raw_token=secrets.token_urlsafe(32);token_hash=hashlib.sha256(raw_token.encode()).hexdigest();public_base=public_api_url();response_url=f"{public_base}/api/quotation-response/{raw_token}"
     token=QuotationResponseToken(quotation_id=quote.id,token_hash=token_hash,recipient=recipient,expires_at=datetime.combine(quote.expiry_date,datetime.max.time()))
     db.add(token);db.flush()
     try: send_email(db,recipient,payload.subject,payload.message,pdf_bytes(db,quote),f"{quote.quotation_number}.pdf",response_url)
