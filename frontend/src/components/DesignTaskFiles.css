@@ -20,3 +20,10 @@
 .design-task-files p { margin: 0; color: #64748b; }
 .design-task-upload { border: 1px dashed #cbd5e1; }
 .design-task-upload .file-button { flex: 1; }
+.design-task-review { grid-column: 1 / -1; display: grid; gap: 10px; }
+.design-task-worker-actions, .design-task-primary-review { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.design-task-primary-review textarea { flex: 1 1 320px; min-height: 72px; padding: 10px; border: 1px solid #cbd5e1; border-radius: 8px; }
+.design-task-review .task-change-feedback { margin: 0; padding: 10px 12px; color: #9a3412; background: #fff7ed; border: 1px solid #fed7aa; border-radius: 8px; }
+.task-submitted { color: #1d4ed8; background: #dbeafe; }
+.task-changes-requested { color: #9a3412; background: #ffedd5; }
+.task-completed { color: #166534; background: #dcfce7; }

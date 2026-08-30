@@ -23,6 +23,9 @@ export default function LoginPage({ onLogin, sessionMessage = '' }) {
   // ← NEW: forgot-password flow
   const [mode, setMode] = useState('login'); // 'login' | 'forgot'
   const [resetEmail, setResetEmail] = useState('');
+  const [resetStep, setResetStep] = useState('email');
+  const [verificationCode, setVerificationCode] = useState('');
+  const [resetToken, setResetToken] = useState('');
   const [resetEmailError, setResetEmailError] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -124,15 +127,32 @@ export default function LoginPage({ onLogin, sessionMessage = '' }) {
     }
   };
 
-  // ← NEW: identify account, get reset token, then reset password — all in one submit
   const submitReset = async (e) => {
     e.preventDefault();
-
     const emailInvalid = !EMAIL_REGEX.test(resetEmail);
+    setResetEmailError(emailInvalid ? 'Enter correct email format' : '');
+    if (emailInvalid) return;
+    if (resetStep === 'email') {
+      setResetLoading(true); setResetMessage('');
+      try {
+        const { data } = await axios.post('http://localhost:8000/auth/forgot-password', { email: resetEmail });
+        setResetMessage(data.message); setResetStep('code');
+      } catch (err) { setResetMessage(err.response?.data?.detail || 'Unable to send verification code.'); }
+      finally { setResetLoading(false); }
+      return;
+    }
+    if (resetStep === 'code') {
+      if (!/^\d{6}$/.test(verificationCode)) { setResetMessage('Enter the 6-digit code from your email.'); return; }
+      setResetLoading(true); setResetMessage('');
+      try {
+        const { data } = await axios.post('http://localhost:8000/auth/verify-reset-code', { email: resetEmail, code: verificationCode });
+        setResetToken(data.reset_token); setResetMessage(data.message); setResetStep('password');
+      } catch (err) { setResetMessage(err.response?.data?.detail || 'Unable to verify the code.'); }
+      finally { setResetLoading(false); }
+      return;
+    }
     const passwordInvalid = !PASSWORD_REGEX.test(newPassword);
     const mismatch = newPassword !== confirmPassword;
-
-    setResetEmailError(emailInvalid ? 'Enter correct email format' : '');
     setResetErrors({
       password: passwordInvalid ? 'Password must be at least 8 characters. Additional rules are checked when you reset it.' : '',
       confirm: mismatch ? 'Passwords do not match' : '',
@@ -142,19 +162,14 @@ export default function LoginPage({ onLogin, sessionMessage = '' }) {
     setResetLoading(true);
     setResetMessage('');
     try {
-      const { data: fpData } = await axios.post('http://localhost:8000/auth/forgot-password', { email: resetEmail });
-      if (!fpData.debug_reset_token) {
-        setResetMessage(fpData.message || 'No account found with this email.');
-        return;
-      }
       const { data } = await axios.post('http://localhost:8000/auth/reset-password', {
-        token: fpData.debug_reset_token,
+        token: resetToken,
         new_password: newPassword,
       });
       setResetMessage(data.message);
       setTimeout(() => {
         setMode('login');
-        setResetEmail(''); setNewPassword(''); setConfirmPassword(''); setResetMessage('');
+        setResetEmail(''); setVerificationCode(''); setResetToken(''); setResetStep('email'); setNewPassword(''); setConfirmPassword(''); setResetMessage('');
       }, 1800);
     } catch (err) {
       setResetMessage(err.response?.data?.detail || 'Unable to reset password.');
@@ -166,11 +181,11 @@ export default function LoginPage({ onLogin, sessionMessage = '' }) {
   const backToLogin = () => {
     setMode('login');
     setResetEmail(''); setResetEmailError('');
+    setVerificationCode(''); setResetToken(''); setResetStep('email');
     setNewPassword(''); setConfirmPassword('');
     setResetErrors({ password: '', confirm: '' }); setResetMessage('');
   };
 
-  // ← NEW: Forgot Password screen — email + new password + confirm, one form
   if (mode === 'forgot') {
     return (
       <div style={{ maxWidth: '380px', margin: '60px auto', padding: '24px', border: '1px solid #e2e8f0', borderRadius: '10px', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)', fontFamily: 'sans-serif' }}>
@@ -196,11 +211,17 @@ export default function LoginPage({ onLogin, sessionMessage = '' }) {
                 style={{ width: '100%', padding: '8px 8px 8px 36px', borderRadius: '6px', border: '1px solid #d1d5db', boxSizing: 'border-box' }}
                 placeholder="you@example.com"
                 required
+                disabled={resetStep !== 'email'}
               />
             </div>
           </div>
 
-          <div>
+          {resetStep === 'code' && <div>
+            <label style={{ display: 'block', marginBottom: '6px', fontSize: '14px', fontWeight: '500' }}>Verification code</label>
+            <input inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={verificationCode} onChange={(e) => setVerificationCode(e.target.value.replace(/\D/g, '').slice(0, 6))} style={{ width: '100%', padding: '10px', letterSpacing: '0.35em', textAlign: 'center', borderRadius: '6px', border: '1px solid #d1d5db', boxSizing: 'border-box' }} placeholder="000000" required />
+          </div>}
+
+          {resetStep === 'password' && <><div>
             <label style={{ display: 'block', marginBottom: '6px', fontSize: '14px', fontWeight: '500' }}>New password</label>
             {resetErrors.password && <p style={{ margin: '4px 0 0', color: '#dc2626', fontSize: '12px' }}>{resetErrors.password}</p>}
             <div style={{ position: 'relative' }}>
@@ -242,10 +263,10 @@ export default function LoginPage({ onLogin, sessionMessage = '' }) {
     {showConfirmPassword ? <EyeOff size={18} /> : <Eye size={18} />}
   </button>
 </div>
-          </div>
+          </div></>}
 
           <button type="submit" disabled={resetLoading} style={{ width: '100%', padding: '10px', backgroundColor: '#2563eb', color: '#fff', border: 'none', borderRadius: '6px', fontSize: '15px', fontWeight: '600', cursor: 'pointer' }}>
-            {resetLoading ? 'Updating…' : 'Reset password'}
+            {resetLoading ? 'Please wait…' : resetStep === 'email' ? 'Send verification code' : resetStep === 'code' ? 'Verify code' : 'Create new password'}
           </button>
           <button type="button" onClick={backToLogin} style={{ background: 'none', border: 'none', color: '#2563eb', cursor: 'pointer', fontSize: '14px' }}>
             Back to login

@@ -137,28 +137,26 @@ def create_lead(payload: LeadCreate, executive: User = Depends(require_role(["Sa
     mobile_match = duplicate_mobile(db, payload.mobile_number)
     if mobile_match and not payload.allow_duplicate_mobile:
         raise HTTPException(status_code=409, detail={"code": "DUPLICATE_MOBILE", "message": "A lead with this mobile number already exists", "lead_id": mobile_match.lead_code})
-    assigned_user = None
-    if payload.assigned_executive_id is not None:
-        assigned_user = db.query(User).filter(User.id == payload.assigned_executive_id, User.role.has(name="Sales Executive"), User.is_active.is_(True)).first()
-        if not assigned_user:
-            raise HTTPException(status_code=422, detail="Assigned executive is invalid")
+    # A lead created from the Sales Executive workspace always belongs to the
+    # authenticated creator. Reassignment is a separate, audited workflow and
+    # must not be smuggled into lead creation through a submitted user ID.
+    assigned_user = executive
     lead = Lead(
         company_name=payload.company_name.strip(), contact_person=payload.contact_person, email=email,
         phone=payload.mobile_number, country=payload.country, city=payload.city, industry=payload.industry,
-        source=payload.lead_source, assigned_to=assigned_user.id if assigned_user else None, created_by=executive.id, priority=payload.priority,
-        status="Assigned" if assigned_user else payload.status, expected_revenue=payload.expected_revenue, follow_up_date=payload.follow_up_date,
+        source=payload.lead_source, assigned_to=executive.id, created_by=executive.id, priority=payload.priority,
+        status="Assigned", expected_revenue=payload.expected_revenue, follow_up_date=payload.follow_up_date,
         notes=payload.notes, exhibition=payload.exhibition, is_archived=False,
     )
     db.add(lead)
     db.flush()
     lead.lead_code = f"LEAD-{lead.id:06d}"
-    assignment_text = f"assigned to {assigned_user.name}" if assigned_user else "left unassigned"
+    assignment_text = f"assigned to {assigned_user.name}"
     db.add(LeadActivity(lead_id=lead.id, actor_id=executive.id, activity_type="Lead Created", description=f"Lead created by {executive.name}; {assignment_text}. Notes: {lead.notes}"))
-    if assigned_user:
-        db.add(LeadActivity(lead_id=lead.id, actor_id=executive.id, activity_type="Assignment", description=f"Assigned to {assigned_user.name}"))
-        create_notification(db, assigned_user.id, "New Lead Assigned", f"New lead assigned: {lead.company_name}",
-                            f"{lead.lead_code} was created and assigned to you by {executive.name}.", "Lead", lead.id,
-                            "/leads", f"lead-created-assigned:{lead.id}:{assigned_user.id}")
+    db.add(LeadActivity(lead_id=lead.id, actor_id=executive.id, activity_type="Assignment", description=f"Assigned to {assigned_user.name}"))
+    create_notification(db, assigned_user.id, "New Lead Assigned", f"New lead assigned: {lead.company_name}",
+                        f"{lead.lead_code} was created and assigned to you by {executive.name}.", "Lead", lead.id,
+                        "/leads", f"lead-created-assigned:{lead.id}:{assigned_user.id}")
     audit(db, lead, executive, "created", {"created_by": executive.id, "assigned_to": lead.assigned_to, "mobile_duplicate_override": bool(mobile_match)})
     db.commit(); db.refresh(lead)
     return serialize(lead)

@@ -15,9 +15,9 @@ from app.database import Base
 from app.rbac import ROLE_PERMISSIONS
 from app.models import (BusinessDocument, Client, ClientQuotation, DesignRequest,
                         DesignFeedback, DesignReviewToken, DesignTask, DesignVersion, DocumentVersion, Invoice, Lead,
-                        QuotationAttachment, QuotationLineItem, Role, SystemSetting, User)
-from app.routers import clients, designs, invoices, quotations, reports
-from app.routers.governance import encrypt_setting, public_branding
+                        QuotationAttachment, QuotationLineItem, Role, SystemAuditEvent, SystemSetting, User)
+from app.routers import clients, designs, invoices, leads, quotations, reports
+from app.routers.governance import encrypt_setting, public_branding, serialize_audit_event
 from app.settings_service import smtp_settings, validate_password, whatsapp_settings
 
 
@@ -70,6 +70,20 @@ class DesignReviewTests(unittest.TestCase):
         self.assertEqual(created["workflow_stage"], "Booth Client Created")
         self.assertEqual(created["account_manager_id"], self.sales.id)
 
+    def test_created_lead_is_always_assigned_to_authenticated_sales_executive(self):
+        other = User(name="Other Sales", email="other-sales@example.com", password_hash="x", role_id=self.sales.role_id)
+        self.db.add(other); self.db.commit()
+        payload = leads.LeadCreate(company_name="Creator Owned", contact_person="Riya",
+            email="creator-owned@example.com", mobile_number="919876543211", country="India",
+            city="Delhi", industry="Events", lead_source="Website", priority="Medium",
+            status="New", expected_revenue=1000,
+            follow_up_date=datetime.now() + timedelta(days=1), notes="Created in my workspace",
+            assigned_executive_id=other.id)
+        created = leads.create_lead(payload, self.sales, self.db)
+        self.assertEqual(created.assigned_executive_id, self.sales.id)
+        self.assertEqual(created.assigned_executive, self.sales.name)
+        self.assertEqual(created.status, "Assigned")
+
     def test_primary_designer_controls_subtasks_and_internal_review_waits_for_completion(self):
         second = User(name="Second Designer", email="second@example.com", password_hash="x", role_id=self.designer.role_id)
         self.db.add(second); self.db.flush()
@@ -93,11 +107,38 @@ class DesignReviewTests(unittest.TestCase):
             original_name="render.pdf", stored_name="task-render-test.pdf", content_type="application/pdf",
             extension=".pdf", size_bytes=10, uploaded_by=second.id))
         self.db.commit()
-        completed = designs.task_status(self.request.id, task_id, designs.TaskStatusPayload(status="Completed"), second, self.db)
+        submitted = designs.task_status(self.request.id, task_id, designs.TaskStatusPayload(status="Submitted"), second, self.db)
+        self.assertEqual(submitted["tasks"][0]["status"], "Submitted")
+        completed = designs.review_task(self.request.id, task_id,
+            designs.TaskReviewPayload(decision="Accept"), self.designer, self.db)
         self.assertEqual(completed["task_progress"]["percent"], 100)
         reviewed = designs.internal_review(self.request.id, designs.FeedbackPayload(feedback="All task outputs reviewed"), self.designer, self.db)
         self.assertEqual(reviewed["current_stage"], "Internal Review")
         self.assertEqual(reviewed["versions"][0]["files"][0]["filename"], "render.pdf")
+
+    def test_primary_designer_requests_task_changes_and_assignee_resubmits(self):
+        second = User(name="Task Designer", email="task-designer@example.com", password_hash="x", role_id=self.designer.role_id)
+        self.db.add(second); self.db.flush()
+        self.request.assigned_designer_id = self.designer.id
+        self.request.current_stage = "Concept Design"; self.request.status = "Concept Design"
+        detail = designs.create_task(self.request.id, designs.TaskPayload(title="Artwork", assigned_to=second.id,
+            deadline=datetime.utcnow() + timedelta(days=1)), self.designer, self.db)
+        task_id = detail["tasks"][0]["id"]
+        document = BusinessDocument(name="Artwork", document_type="Booth Design", related_module="Design Task",
+            related_record_id=task_id, uploaded_by=second.id, client_id=self.client.id, current_version=1)
+        self.db.add(document); self.db.flush()
+        self.db.add(DocumentVersion(document_id=document.id, version_number=1, original_name="artwork.pdf",
+            stored_name="artwork.pdf", content_type="application/pdf", extension=".pdf", size_bytes=10,
+            uploaded_by=second.id)); self.db.commit()
+        designs.task_status(self.request.id, task_id, designs.TaskStatusPayload(status="Submitted"), second, self.db)
+        changed = designs.review_task(self.request.id, task_id,
+            designs.TaskReviewPayload(decision="Request Changes", feedback="Increase the logo size"), self.designer, self.db)
+        self.assertEqual(changed["tasks"][0]["status"], "Changes Requested")
+        self.assertEqual(changed["tasks"][0]["review_feedback"], "Increase the logo size")
+        revised = designs.task_status(self.request.id, task_id, designs.TaskStatusPayload(status="In Progress"), second, self.db)
+        self.assertEqual(revised["tasks"][0]["status"], "In Progress")
+        resubmitted = designs.task_status(self.request.id, task_id, designs.TaskStatusPayload(status="Submitted"), second, self.db)
+        self.assertEqual(resubmitted["tasks"][0]["status"], "Submitted")
 
     def test_review_email_contains_secure_link_and_attachment(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -110,6 +151,52 @@ class DesignReviewTests(unittest.TestCase):
         self.assertIn("Here’s your design for review", message["Subject"])
         self.assertIn("https://crm.test/review/token", message.get_body(preferencelist=("plain",)).get_content())
         self.assertEqual(message.iter_attachments().__next__().get_filename(), "design.pdf")
+
+    def test_client_review_package_combines_ordered_pdfs_and_images(self):
+        from PIL import Image
+        from PyPDF2 import PdfReader, PdfWriter
+        with tempfile.TemporaryDirectory() as folder, patch.object(designs, "STORAGE", Path(folder)):
+            sources = [("Floor Plan", ".pdf"), ("3D Render", ".pdf"), ("2D Layout", ".png"), ("Artwork", ".pdf")]
+            document_ids = []
+            for index, (title, extension) in enumerate(sources, start=1):
+                task = DesignTask(design_request_id=self.request.id, title=title, assigned_to=self.designer.id,
+                    deadline=datetime.utcnow() + timedelta(days=1), status="Completed", created_by=self.designer.id)
+                self.db.add(task); self.db.flush()
+                document = BusinessDocument(name=title, document_type="Booth Design", related_module="Design Task",
+                    related_record_id=task.id, uploaded_by=self.designer.id, client_id=self.client.id, current_version=1)
+                self.db.add(document); self.db.flush(); document_ids.append(document.id)
+                stored = f"source-{index}{extension}"; path = Path(folder) / stored
+                if extension == ".png":
+                    Image.new("RGB", (80, 60), "blue").save(path)
+                    content_type = "image/png"
+                else:
+                    writer = PdfWriter(); writer.add_blank_page(width=100 + index, height=200); writer.write(path)
+                    content_type = "application/pdf"
+                self.db.add(DocumentVersion(document_id=document.id, version_number=1, original_name=f"{title}{extension}",
+                    stored_name=stored, content_type=content_type, extension=extension, size_bytes=path.stat().st_size,
+                    uploaded_by=self.designer.id))
+            package = DesignVersion(design_request_id=self.request.id, version_number=2, label="Task package",
+                document_id=document_ids[0], extra_document_ids=json.dumps(document_ids[1:]), status="Draft", uploaded_by=self.designer.id)
+            self.db.add(package); self.db.commit()
+            combined, combined_path = designs.ensure_client_review_package(self.db, self.request, package, self.designer)
+            self.assertEqual(combined.content_type, "application/pdf")
+            self.assertEqual(len(PdfReader(str(combined_path)).pages), 4)
+            serialized = designs.serialize_version(self.db, package)
+            self.assertEqual(serialized["files"][0]["filename"], "DESIGN-TEST-V2-Client-Review.pdf")
+            self.assertEqual({item["filename"] for item in serialized["files"][1:]}, {f"{title}{extension}" for title, extension in sources})
+
+    def test_audit_event_is_serialized_as_business_information(self):
+        event = SystemAuditEvent(log_code="AUD-TEST", user_email=self.sales.email, occurred_at=datetime.utcnow(),
+            module="Design", action="POST /api/designs/12/send-client", old_value=json.dumps({"status":"Internal Review"}),
+            new_value=json.dumps({"company_name":"Acme", "request":"DESIGN-TEST", "status":"Client Review", "comments":"Ready"}),
+            status="Success")
+        self.db.add(event); self.db.commit()
+        item = serialize_audit_event(event, self.sales.name)
+        self.assertEqual(item["company_name"], "Acme")
+        self.assertEqual(item["record_number"], "DESIGN-TEST")
+        self.assertEqual(item["performed_by"], "Sales")
+        self.assertEqual(item["reason_comments"], "Ready")
+        self.assertNotIn("/api/", item["action"])
 
     def test_internal_design_alerts_do_not_send_email(self):
         with patch("app.routers.notifications.create_notification") as create:
@@ -332,6 +419,28 @@ class DesignReviewTests(unittest.TestCase):
         result = quotations.serialize(self.db, quote)
         self.assertEqual(result["client_contact"], "Asha Mehta")
         self.assertEqual(result["company_name"], "Acme")
+
+    def test_sales_executive_can_delete_only_a_draft_quotation(self):
+        draft = ClientQuotation(client_id=self.client.id, design_request_id=self.request.id,
+            sales_executive_id=self.sales.id, quotation_number="QT-DRAFT-DELETE", amount=100,
+            subtotal=100, status="Draft")
+        self.db.add(draft); self.db.flush()
+        self.db.add(QuotationLineItem(quotation_id=draft.id, service="Graphics + Logo",
+            quantity=1, unit="Unit", unit_price=100, discount=0, gst_rate=18,
+            tax_amount=18, line_total=118))
+        self.db.commit()
+        draft_id = draft.id
+        quotations.delete_quote(draft_id, self.sales, self.db)
+        self.assertIsNone(self.db.query(ClientQuotation).filter_by(id=draft_id).first())
+        self.assertEqual(self.db.query(QuotationLineItem).filter_by(quotation_id=draft_id).count(), 0)
+
+        approved = ClientQuotation(client_id=self.client.id, design_request_id=self.request.id,
+            sales_executive_id=self.sales.id, quotation_number="QT-APPROVED-PROTECTED", status="Approved")
+        self.db.add(approved); self.db.commit()
+        with self.assertRaises(HTTPException) as blocked:
+            quotations.delete_quote(approved.id, self.sales, self.db)
+        self.assertEqual(blocked.exception.status_code, 409)
+        self.assertIsNotNone(self.db.query(ClientQuotation).filter_by(id=approved.id).first())
 
     def test_negotiation_requires_and_records_business_details(self):
         quote = ClientQuotation(client_id=self.client.id, design_request_id=self.request.id,

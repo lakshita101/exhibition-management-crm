@@ -43,6 +43,112 @@ def response(data=None, message="Success"):
     return {"success": True, "message": message, "data": data, "error_details": None}
 
 
+def _audit_value(value):
+    if not value:
+        return None
+    if not isinstance(value, str):
+        return value
+    try:
+        return json.loads(value)
+    except (json.JSONDecodeError, TypeError):
+        return value
+
+
+def _audit_display(value):
+    """Turn stored audit payloads into concise business-readable text."""
+    value = _audit_value(value)
+    if value in (None, "", {}, []):
+        return "—"
+    if isinstance(value, dict):
+        labels = {
+            "company_name": "Company Name", "company": "Company Name", "request": "Design No.",
+            "request_code": "Design No.", "quotation": "Quotation No.", "quote_number": "Quotation No.",
+            "invoice": "Invoice No.", "invoice_number": "Invoice No.", "lead": "Lead No.",
+            "lead_code": "Lead No.", "status": "Status", "stage": "Stage", "reason": "Reason",
+            "comments": "Comments", "feedback": "Feedback", "notes": "Notes", "version": "Version",
+            "files": "Files", "path": "Record",
+        }
+        parts = []
+        for key, item in value.items():
+            if item in (None, "", [], {}):
+                continue
+            label = labels.get(key, key.replace("_", " ").title())
+            rendered = ", ".join(map(str, item)) if isinstance(item, list) else str(item)
+            parts.append(f"{label}: {rendered}")
+        return " | ".join(parts) or "—"
+    if isinstance(value, list):
+        return ", ".join(map(str, value)) or "—"
+    return str(value)
+
+
+def _audit_action(action, module):
+    match = re.match(r"^(POST|PUT|PATCH|DELETE|GET)\s+(.+)$", action or "")
+    if not match:
+        return (action or "Activity recorded").replace("_", " ")
+    method, path = match.groups()
+    detail = path.rstrip("/").split("/")[-1].replace("-", " ")
+    verbs = {"POST": "Created or submitted", "PUT": "Updated", "PATCH": "Updated", "DELETE": "Deleted", "GET": "Viewed"}
+    if path.endswith("/run") and "report" in path:
+        return "Generated report"
+    return f"{verbs[method]} {detail if not detail.isdigit() else module.rstrip('s')}"
+
+
+def _audit_identifier(old_value, new_value):
+    values = [_audit_value(new_value), _audit_value(old_value)]
+    keys = ("request", "request_code", "quotation", "quote_number", "invoice", "invoice_number", "lead", "lead_code", "client_code", "document_code", "task_code")
+    for value in values:
+        if isinstance(value, dict):
+            for key in keys:
+                if value.get(key):
+                    return str(value[key])
+    return "—"
+
+
+def _audit_company(old_value, new_value):
+    for value in (_audit_value(new_value), _audit_value(old_value)):
+        if isinstance(value, dict):
+            for key in ("company_name", "company", "client_name", "client"):
+                if value.get(key):
+                    return str(value[key])
+    return "—"
+
+
+def _audit_reason(old_value, new_value):
+    for value in (_audit_value(new_value), _audit_value(old_value)):
+        if isinstance(value, dict):
+            for key in ("reason", "comments", "feedback", "notes", "details"):
+                if value.get(key):
+                    return str(value[key])
+    return "—"
+
+
+def _audit_device(user_agent):
+    if not user_agent:
+        return "—"
+    browser = "Safari" if "Safari" in user_agent and "Chrome" not in user_agent else "Chrome" if "Chrome" in user_agent else "Browser"
+    platform = "macOS" if "Macintosh" in user_agent else "Windows" if "Windows" in user_agent else "Mobile" if "Mobile" in user_agent else "Unknown device"
+    return f"{browser} on {platform}"
+
+
+def serialize_audit_event(event, user_name=None):
+    """Return the business-facing audit record.
+
+    Raw routes, request payloads, IP addresses and user-agent strings remain in
+    the immutable database record for security investigation, but are never
+    exposed through the normal CRM audit API.
+    """
+    old_value, new_value = _audit_value(event.old_value), _audit_value(event.new_value)
+    performed_by = user_name or event.user_email or "System"
+    return {
+        "id": event.id, "log_id": event.log_code, "performed_by": performed_by,
+        "timestamp": event.occurred_at, "date": event.occurred_at.date(), "time": event.occurred_at.time(),
+        "module": event.module, "action": _audit_action(event.action, event.module),
+        "company_name": _audit_company(old_value, new_value), "record_number": _audit_identifier(old_value, new_value),
+        "old_value_display": _audit_display(old_value), "new_value_display": _audit_display(new_value),
+        "reason_comments": _audit_reason(old_value, new_value), "status": event.status,
+    }
+
+
 class PermissionUpdate(BaseModel):
     permission_codes: list[str]
 
@@ -140,12 +246,8 @@ def audit_events(
     if date_from: query = query.filter(SystemAuditEvent.occurred_at >= datetime.datetime.combine(date_from, datetime.time.min))
     if date_to: query = query.filter(SystemAuditEvent.occurred_at < datetime.datetime.combine(date_to + datetime.timedelta(days=1), datetime.time.min))
     rows = query.order_by(SystemAuditEvent.occurred_at.desc()).limit(limit).all()
-    return response([{
-        "id": x.id, "log_id": x.log_code, "user_id": x.user_id, "user": x.user_email,
-        "timestamp": x.occurred_at, "ip_address": x.ip_address, "device": x.device,
-        "module": x.module, "action": x.action, "old_value": json.loads(x.old_value) if x.old_value else None,
-        "new_value": json.loads(x.new_value) if x.new_value else None, "status": x.status,
-    } for x in rows])
+    names = {item.id: item.name for item in db.query(User).filter(User.id.in_([x.user_id for x in rows if x.user_id])).all()}
+    return response([serialize_audit_event(x, names.get(x.user_id)) for x in rows])
 
 
 @router.delete("/admin/audit/{event_id}", dependencies=[Depends(require_permission("audit.delete"))])
@@ -156,15 +258,18 @@ def immutable_audit(event_id: int):
 @router.get("/admin/audit-export", dependencies=[Depends(require_role(["Administrator"]))])
 def export_audit(user: str | None = None, module: str | None = None, date_from: datetime.date | None = None, date_to: datetime.date | None = None, db: Session = Depends(get_db)):
     stream = StringIO(); writer = csv.writer(stream)
-    writer.writerow(["Log ID", "User", "Timestamp", "IP Address", "Device", "Module", "Action", "Old Value", "New Value", "Status"])
+    writer.writerow(["Log ID", "Company Name", "Record / Quotation / Design No.", "Action", "Old Value", "New Value", "Date", "Time", "Performed By", "Reason / Comments", "Module", "Status"])
     query=db.query(SystemAuditEvent)
     if user:
         term=f"%{user.strip().lower()}%";query=query.outerjoin(User,SystemAuditEvent.user_id==User.id).filter(or_(func.lower(SystemAuditEvent.user_email).like(term),func.lower(User.name).like(term)))
     if module: query=query.filter(func.lower(SystemAuditEvent.module)==module.lower())
     if date_from: query=query.filter(SystemAuditEvent.occurred_at>=datetime.datetime.combine(date_from,datetime.time.min))
     if date_to: query=query.filter(SystemAuditEvent.occurred_at<datetime.datetime.combine(date_to+datetime.timedelta(days=1),datetime.time.min))
-    for x in query.order_by(SystemAuditEvent.occurred_at.desc()).all():
-        writer.writerow([x.log_code, x.user_email, x.occurred_at.isoformat(), x.ip_address, x.device, x.module, x.action, x.old_value, x.new_value, x.status])
+    rows = query.order_by(SystemAuditEvent.occurred_at.desc()).all()
+    names = {item.id: item.name for item in db.query(User).filter(User.id.in_([x.user_id for x in rows if x.user_id])).all()}
+    for x in rows:
+        item = serialize_audit_event(x, names.get(x.user_id))
+        writer.writerow([item["log_id"], item["company_name"], item["record_number"], item["action"], item["old_value_display"], item["new_value_display"], item["date"], item["time"], item["performed_by"], item["reason_comments"], item["module"], item["status"]])
     return StreamingResponse(iter([stream.getvalue()]), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=audit-trail.csv"})
 
 

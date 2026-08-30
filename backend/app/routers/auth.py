@@ -1,21 +1,56 @@
 from datetime import datetime, timedelta
 import hashlib
+import hmac
+import os
+import secrets
+import smtplib
 import uuid
+from email.message import EmailMessage
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
 from sqlalchemy.orm import Session
 from app.database import get_db
-from app.models import User, AuditLog, UserSession
+from app.models import User, AuditLog, UserSession, PasswordResetCode
 from app.audit import record_audit
 from app import schemas, utils, dependencies
 from app.settings_service import validate_password
+from app.settings_service import smtp_settings
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
 UPLOADS_DIRECTORY = Path(__file__).resolve().parents[2] / "uploads"
 
 MAX_CONSECUTIVE_LOGIN_FAILURES = 5
 ACCOUNT_LOCK_DURATION = timedelta(minutes=30)
+RESET_CODE_LIFETIME = timedelta(minutes=10)
+RESET_CODE_MAX_ATTEMPTS = 5
+
+
+def _reset_hash(value: str) -> str:
+    secret = os.getenv("SECRET_KEY", "development-only-secret-change-before-production-2026")
+    return hashlib.sha256(f"{secret}:{value}".encode()).hexdigest()
+
+
+def _send_reset_code(db: Session, recipient: str, code: str):
+    config = smtp_settings(db)
+    if not config["host"] or not config["sender"]:
+        raise RuntimeError("Email is not configured. Ask an administrator to configure SMTP in Settings.")
+    message = EmailMessage()
+    message["From"] = config["sender"]
+    message["To"] = recipient
+    message["Subject"] = "Your Globesctive CRM password verification code"
+    message.set_content(
+        f"Your password verification code is {code}.\n\n"
+        "It expires in 10 minutes and can be used only once. "
+        "If you did not request this code, you can ignore this email."
+    )
+    smtp_class = smtplib.SMTP_SSL if config["use_ssl"] else smtplib.SMTP
+    with smtp_class(config["host"], config["port"], timeout=20) as server:
+        if not config["use_ssl"] and config["use_tls"]:
+            server.starttls()
+        if config["username"]:
+            server.login(config["username"], config["password"] or "")
+        server.send_message(message)
 
 def log_attempt(db: Session, email: str, status_msg: str, ip: str):
     log = AuditLog(email=email, status=status_msg, ip_address=ip)
@@ -208,23 +243,69 @@ def logout(body: schemas.RefreshTokenRequest, request: Request, db: Session = De
     return {"message": "Successfully logged out"}
 
 @router.post("/forgot-password")
-def forgot_password(body: schemas.ForgotPasswordRequest, db: Session = Depends(get_db)):
+def forgot_password(body: schemas.ForgotPasswordRequest, request: Request, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.email == body.email).first()
     if not user:
-        return {"message": "If the email exists, a password reset link has been sent."}
-    
-    # Never expose reset tokens in an API response. Delivery uses the configured
-    # communication provider; local deployments can inspect server mail logs.
-    utils.create_reset_token({"sub": str(user.id)})
-    return {"message": "If the email exists, a password reset link has been sent."}
+        return {"message": "If the email is registered, a verification code has been sent."}
+
+    now = datetime.utcnow()
+    db.query(PasswordResetCode).filter(
+        PasswordResetCode.user_id == user.id,
+        PasswordResetCode.used_at.is_(None),
+    ).update({"used_at": now}, synchronize_session=False)
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    reset = PasswordResetCode(
+        user_id=user.id,
+        code_hash=_reset_hash(f"{user.id}:{code}"),
+        expires_at=now + RESET_CODE_LIFETIME,
+    )
+    db.add(reset)
+    db.flush()
+    try:
+        _send_reset_code(db, user.email, code)
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(status_code=502, detail=f"Unable to send verification code: {exc}") from exc
+    record_audit(db, module="Authentication", action="Password reset code requested", user=user, request=request)
+    db.commit()
+    return {"message": "If the email is registered, a verification code has been sent."}
+
+
+@router.post("/verify-reset-code")
+def verify_reset_code(body: schemas.VerifyResetCodeRequest, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.email == body.email).first()
+    if not user:
+        raise HTTPException(status_code=400, detail="Invalid or expired verification code")
+    now = datetime.utcnow()
+    reset = db.query(PasswordResetCode).filter(
+        PasswordResetCode.user_id == user.id,
+        PasswordResetCode.used_at.is_(None),
+        PasswordResetCode.verified_at.is_(None),
+    ).order_by(PasswordResetCode.created_at.desc()).first()
+    if not reset or reset.expires_at <= now or reset.attempts >= RESET_CODE_MAX_ATTEMPTS:
+        raise HTTPException(status_code=400, detail="Invalid or expired verification code")
+    if not hmac.compare_digest(reset.code_hash, _reset_hash(f"{user.id}:{body.code}")):
+        reset.attempts += 1
+        db.commit()
+        raise HTTPException(status_code=400, detail="Invalid or expired verification code")
+    token = secrets.token_urlsafe(32)
+    reset.verified_at = now
+    reset.reset_token_hash = _reset_hash(token)
+    db.commit()
+    return {"reset_token": token, "message": "Code verified. You can now create a new password."}
 
 @router.post("/reset-password")
 def reset_password(body: schemas.ResetPasswordRequest, request: Request, db: Session = Depends(get_db)):
-    payload = utils.decode_token(body.token)
-    if not payload or payload.get("type") != "reset":
-        raise HTTPException(status_code=400, detail="Invalid or expired reset token")
-
-    user = db.query(User).filter(User.id == int(payload.get("sub"))).first()
+    now = datetime.utcnow()
+    reset = db.query(PasswordResetCode).filter(
+        PasswordResetCode.reset_token_hash == _reset_hash(body.token),
+        PasswordResetCode.verified_at.is_not(None),
+        PasswordResetCode.used_at.is_(None),
+        PasswordResetCode.expires_at > now,
+    ).first()
+    if not reset:
+        raise HTTPException(status_code=400, detail="Invalid or expired password reset authorization")
+    user = db.query(User).filter(User.id == reset.user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
@@ -233,6 +314,7 @@ def reset_password(body: schemas.ResetPasswordRequest, request: Request, db: Ses
     user.password_hash = utils.hash_password(body.new_password)
     user.failed_login_attempts = 0
     user.locked_until = None
+    reset.used_at = now
     db.query(UserSession).filter(UserSession.user_id == user.id, UserSession.revoked_at.is_(None)).update({"revoked_at": datetime.utcnow()})
     record_audit(db, module="Authentication", action="Password changed", user=user, request=request)
     db.commit()

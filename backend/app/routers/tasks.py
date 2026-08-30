@@ -1,6 +1,5 @@
-import json, os, smtplib
+import json, os
 from datetime import datetime, timedelta
-from email.message import EmailMessage
 from io import BytesIO
 from typing import Literal
 
@@ -13,7 +12,6 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.dependencies import get_current_user, require_role
 from app.models import Client, Exhibition, Lead, SalesTask, TaskAuditLog, User
-from app.settings_service import smtp_settings
 
 router=APIRouter(prefix="/api/tasks",tags=["Task & Calendar Management"])
 TYPES=["Call","Meeting","Email","Site Visit","Reminder","Internal Discussion"]
@@ -123,23 +121,3 @@ def reopen(task_id:int,user:User=Depends(get_current_user),db:Session=Depends(ge
 @router.post("/{task_id}/reschedule")
 def reschedule(task_id:int,payload:ReschedulePayload,user:User=Depends(get_current_user),db:Session=Depends(get_db)):
     row=get_task(db,task_id,user);before={"start_at":row.start_at,"due_at":row.due_at,"reminder_at":row.reminder_at};row.start_at=payload.start_at;row.due_at=payload.due_at;row.reminder_at=payload.reminder_at;row.reminder_sent_at=None;row.updated_at=datetime.utcnow();audit(db,row,user,"rescheduled",{"before":before,"after":payload.model_dump()});db.commit();return serialize(db,row)
-
-def send_reminder(db,user,row):
-    config=smtp_settings(db);host=config["host"];sender=config["sender"]
-    if not host or not sender or not user.email:return False
-    msg=EmailMessage();msg["From"]=sender;msg["To"]=user.email;msg["Subject"]=f"Task reminder: {row.title}";msg.set_content(f"{row.task_type}: {row.title}\nDue: {row.due_at} UTC\n{row.description or ''}")
-    cls=smtplib.SMTP_SSL if config["use_ssl"] else smtplib.SMTP
-    with cls(host,config["port"],timeout=20) as server:
-        if cls is smtplib.SMTP and config["use_tls"]:server.starttls()
-        if config["username"]:server.login(config["username"],config["password"] or "")
-        server.send_message(msg)
-    return True
-
-def deliver_due_reminders(db):
-    now=datetime.utcnow();rows=db.query(SalesTask).filter(SalesTask.status=="Pending",SalesTask.reminder_at<=now,SalesTask.reminder_sent_at.is_(None)).all()
-    for row in rows:
-        user=db.query(User).filter_by(id=row.assigned_to).first()
-        try: delivered=send_reminder(db,user,row)
-        except Exception as exc: db.add(TaskAuditLog(task_id=row.id,actor_id=row.created_by or row.assigned_to,action="reminder_failed",details=json.dumps({"error":str(exc)[:180]})));continue
-        if delivered: row.reminder_sent_at=now;db.add(TaskAuditLog(task_id=row.id,actor_id=row.created_by or row.assigned_to,action="reminder_delivered",details=json.dumps({"recipient":user.email})))
-    if rows:db.commit()

@@ -4,11 +4,15 @@ import json
 import os
 import secrets
 import smtplib
+from io import BytesIO
 from datetime import date, datetime, timedelta
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
+
+from PIL import Image
+from PyPDF2 import PdfReader, PdfWriter
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse, HTMLResponse
@@ -74,7 +78,12 @@ class TaskPayload(BaseModel):
 
 
 class TaskStatusPayload(BaseModel):
-    status: Literal["Pending", "In Progress", "Completed"]
+    status: Literal["Pending", "In Progress", "Submitted"]
+
+
+class TaskReviewPayload(BaseModel):
+    decision: Literal["Accept", "Request Changes"]
+    feedback: str | None = None
 
 
 class DesignRequestCreate(BaseModel):
@@ -162,6 +171,98 @@ def design_files(db, version):
 
 def design_file(db, version):
     return design_files(db, version)[0]
+
+
+DELIVERABLE_ORDER = {
+    "3d render": 0,
+    "2d layout": 1,
+    "floor plan": 2,
+    "electrical drawing": 3,
+}
+
+
+def _deliverable_label(db, document):
+    if document.related_module == "Design Task" and document.related_record_id:
+        task = db.query(DesignTask).filter_by(id=document.related_record_id).first()
+        if task:
+            return task.title
+    tags = [part.strip() for part in (document.tags or "").split(",") if part.strip()]
+    return next((tag for tag in tags if tag.lower() not in {"design", "combined-client-review"}), document.name)
+
+
+def _pdf_page_source(file, path):
+    if file.extension == ".pdf":
+        return PdfReader(str(path))
+    if file.extension not in {".jpg", ".jpeg", ".png"}:
+        raise HTTPException(422, f"{file.original_name} cannot be included in client review. Use PDF, JPG or PNG.")
+    image = Image.open(path)
+    if image.mode in {"RGBA", "LA", "P"}:
+        rgba = image.convert("RGBA")
+        background = Image.new("RGB", rgba.size, "white")
+        background.paste(rgba, mask=rgba.getchannel("A"))
+        image = background
+    else:
+        image = image.convert("RGB")
+    buffer = BytesIO()
+    image.save(buffer, format="PDF", resolution=150)
+    buffer.seek(0)
+    return PdfReader(buffer)
+
+
+def ensure_client_review_package(db, row, version, user):
+    """Create one ordered review PDF while retaining every source document."""
+    documents = []
+    existing_combined = None
+    for document_id in version_document_ids(version):
+        document = db.query(BusinessDocument).filter_by(id=document_id).first()
+        if not document:
+            continue
+        if "combined-client-review" in (document.tags or ""):
+            existing_combined = document
+        else:
+            current = db.query(DocumentVersion).filter_by(document_id=document.id, version_number=document.current_version).first()
+            path = STORAGE / (current.stored_name if current else "")
+            if current and path.is_file():
+                documents.append((document, current, path))
+    if existing_combined:
+        source_ids = [document.id for document, _, _ in documents]
+        version.document_id = existing_combined.id
+        version.extra_document_ids = json.dumps(source_ids)
+        return design_file(db, version)
+    if len(documents) < 2:
+        return design_file(db, version)
+    documents.sort(key=lambda item: (DELIVERABLE_ORDER.get(_deliverable_label(db, item[0]).strip().lower(), 10), item[0].created_at, item[0].id))
+    writer = PdfWriter()
+    for _, current, path in documents:
+        reader = _pdf_page_source(current, path)
+        for page in reader.pages:
+            writer.add_page(page)
+    stored_name = f"{uuid4().hex}.pdf"
+    target = STORAGE / stored_name
+    with target.open("wb") as stream:
+        writer.write(stream)
+    original_name = f"{row.request_code}-V{version.version_number}-Client-Review.pdf"
+    combined = BusinessDocument(
+        name=f"{row.request_code} · V{version.version_number} · Combined Client Review",
+        document_type="Booth Design", description="Ordered client-review package",
+        tags="design,combined-client-review", related_module="Design Request",
+        related_record_id=row.id, client_id=row.client_id, current_version=1, uploaded_by=user.id,
+    )
+    db.add(combined); db.flush(); combined.document_code = f"DOC-{combined.id:06d}"
+    combined_file = DocumentVersion(
+        document_id=combined.id, version_number=1, original_name=original_name,
+        stored_name=stored_name, content_type="application/pdf", extension=".pdf",
+        size_bytes=target.stat().st_size, uploaded_by=user.id,
+    )
+    db.add(combined_file)
+    db.add(DocumentAuditLog(document_id=combined.id, actor_id=user.id, action="combined_for_client_review",
+        details=json.dumps({"design_request":row.request_code, "design_version":version.version_number,
+            "ordered_sources":[{"type":_deliverable_label(db, document), "file":current.original_name} for document, current, _ in documents]})))
+    source_ids = [document.id for document, _, _ in documents]
+    version.document_id = combined.id
+    version.extra_document_ids = json.dumps(source_ids)
+    db.flush()
+    return combined_file, target
 
 
 def send_design_review_email(recipient, company_name, request_code, version_number, review_url, file, path=None, config=None):
@@ -282,7 +383,7 @@ def serialize(db, row, detail=False):
         result["versions"] = [serialize_version(db,x) for x in db.query(DesignVersion).filter_by(design_request_id=row.id).order_by(DesignVersion.version_number.desc()).all()]
         result["feedback"] = [{"id":x.id,"version_id":x.design_version_id,"feedback":x.feedback,"type":x.feedback_type,"created_by":x.creator.name,"created_at":x.created_at} for x in db.query(DesignFeedback).filter_by(design_request_id=row.id).order_by(DesignFeedback.created_at.desc()).all()]
         tasks = db.query(DesignTask).filter_by(design_request_id=row.id).order_by(DesignTask.deadline).all()
-        result["tasks"] = [{"id":x.id,"task_id":x.task_code,"title":x.title,"description":x.description,"assigned_to":x.assigned_to,"assignee":x.assignee.name,"deadline":x.deadline,"status":x.status,"completed_at":x.completed_at,"files":serialize_task_files(db,x)} for x in tasks]
+        result["tasks"] = [{"id":x.id,"task_id":x.task_code,"title":x.title,"description":x.description,"assigned_to":x.assigned_to,"assignee":x.assignee.name,"deadline":x.deadline,"status":x.status,"completed_at":x.completed_at,"submitted_at":x.submitted_at,"reviewed_at":x.reviewed_at,"reviewed_by":x.reviewer.name if x.reviewer else None,"review_feedback":x.review_feedback,"files":serialize_task_files(db,x)} for x in tasks]
         completed_tasks = sum(x.status == "Completed" for x in tasks)
         result["task_progress"] = {"total":len(tasks),"completed":completed_tasks,"open":len(tasks)-completed_tasks,
             "percent":round(completed_tasks * 100 / len(tasks)) if tasks else 100}
@@ -494,6 +595,8 @@ def internal_review(request_id:int,payload:FeedbackPayload,user:User=Depends(get
                 status="Draft",uploaded_by=user.id)
             db.add(version);db.flush()
     if not version: raise HTTPException(409,"Upload a concept before internal review")
+    if len(version_document_ids(version)) > 1:
+        ensure_client_review_package(db,row,version,user)
     version.status="Internally Reviewed";add_stage(db,row,"Internal Review",user,notes=payload.feedback)
     db.commit();return serialize(db,row,True)
 
@@ -506,7 +609,7 @@ def send_client(request_id:int,background_tasks:BackgroundTasks,user:User=Depend
     version=db.query(DesignVersion).filter_by(design_request_id=row.id).order_by(DesignVersion.version_number.desc()).first()
     if not version or version.status!="Internally Reviewed": raise HTTPException(409,"Complete internal review before sending the design to the client")
     if not row.client.email: raise HTTPException(422,"Add the client's email address before sending the design for review")
-    files=design_files(db,version)
+    review_file=ensure_client_review_package(db,row,version,user)
     email_config=smtp_settings(db)
     if not email_config["host"] or not email_config["sender"]:
         raise HTTPException(502,"Design email delivery failed: Email is not configured. Ask an administrator to configure SMTP in Settings.")
@@ -525,7 +628,7 @@ def send_client(request_id:int,background_tasks:BackgroundTasks,user:User=Depend
     notify(db,row.sales_executive_id,row,f"Design sent for review: {row.client.company_name}",f"Design V{version.version_number} was emailed to {row.client.email}.",f"design-client-review:{version.id}")
     recipient,company,request_code,version_number=row.client.email,row.client.company_name,row.request_code,version.version_number
     db.commit()
-    background_tasks.add_task(send_design_review_email,recipient,company,request_code,version_number,review_url,files,None,email_config)
+    background_tasks.add_task(send_design_review_email,recipient,company,request_code,version_number,review_url,review_file[0],review_file[1],email_config)
     result=serialize(db,row,True);result["message"]=f"Design review email queued for {recipient}";return result
 
 
@@ -639,14 +742,48 @@ def task_status(request_id:int,task_id:int,payload:TaskStatusPayload,user:User=D
     if task.assigned_to!=user.id and role_name(user)!="Administrator": raise HTTPException(403,"Only the assigned designer can update this task")
     if row.current_stage not in {"Assigned","Concept Design","Revision"}:
         raise HTTPException(409,"Design tasks are locked after Internal Review")
-    if payload.status=="Completed" and not db.query(BusinessDocument).filter_by(
+    if payload.status=="Submitted" and not db.query(BusinessDocument).filter_by(
         related_module="Design Task",related_record_id=task.id,is_archived=False).first():
-        raise HTTPException(409,"Upload at least one task deliverable before marking this task Completed")
-    task.status=payload.status;task.completed_at=datetime.utcnow() if payload.status=="Completed" else None
+        raise HTTPException(409,"Upload at least one task deliverable before submitting this task for review")
+    if task.status == "Completed":
+        raise HTTPException(409,"An accepted task is locked")
+    if task.status == "Submitted":
+        raise HTTPException(409,"This task is awaiting review by the primary designer")
+    if payload.status == "Pending" and task.status != "Pending":
+        raise HTTPException(409,"A started task cannot be moved back to Pending")
+    task.status=payload.status
+    task.submitted_at=datetime.utcnow() if payload.status=="Submitted" else task.submitted_at
+    task.completed_at=None
     if row.assigned_designer_id and row.assigned_designer_id != user.id:
         notify(db,row.assigned_designer_id,row,f"Design task {payload.status.lower()}: {task.title}",
             f"{task.assignee.name} marked {task.task_code} as {payload.status} for {row.client.company_name}.",
             f"design-task-status:{task.id}:{payload.status}")
+    db.commit();return serialize(db,row,True)
+
+
+@router.post("/{request_id}/tasks/{task_id}/review")
+def review_task(request_id:int,task_id:int,payload:TaskReviewPayload,user:User=Depends(get_current_user),db:Session=Depends(get_db)):
+    row=get_request(db,request_id,user)
+    task=db.query(DesignTask).filter_by(id=task_id,design_request_id=row.id).first()
+    if not task: raise HTTPException(404,"Design task not found")
+    if row.assigned_designer_id!=user.id and role_name(user)!="Administrator":
+        raise HTTPException(403,"Only the primary designer can review submitted design tasks")
+    if task.status!="Submitted": raise HTTPException(409,"The assigned designer must submit this task before review")
+    feedback=(payload.feedback or "").strip()
+    if payload.decision=="Request Changes" and len(feedback)<2:
+        raise HTTPException(422,"Feedback is required when requesting changes")
+    now=datetime.utcnow();task.reviewed_at=now;task.reviewed_by=user.id;task.review_feedback=feedback or "Accepted by primary designer"
+    if payload.decision=="Accept":
+        task.status="Completed";task.completed_at=now
+        title=f"Design task accepted: {task.title}"
+        body=f"{user.name} accepted {task.task_code} for {row.client.company_name}."
+    else:
+        task.status="Changes Requested";task.completed_at=None
+        title=f"Changes requested: {task.title}"
+        body=f"{user.name} requested changes to {task.task_code} for {row.client.company_name}. Feedback: {feedback}"
+    notify(db,task.assigned_to,row,title,body,f"design-task-review:{task.id}:{now.timestamp()}")
+    record_audit(db,module="Design",action=f"Design task {payload.decision.lower()}",user=user,
+        old_value={"task":task.task_code,"status":"Submitted"},new_value={"status":task.status,"feedback":task.review_feedback})
     db.commit();return serialize(db,row,True)
 
 
@@ -671,6 +808,7 @@ async def upload_task_files(request_id:int,task_id:int,attachments:list[UploadFi
     if not task: raise HTTPException(404,"Design task not found")
     if task.assigned_to!=user.id and role_name(user)!="Administrator": raise HTTPException(403,"Only the assigned designer can upload task deliverables")
     if row.current_stage not in {"Assigned","Concept Design","Revision"}: raise HTTPException(409,"Task files are locked after Internal Review")
+    if task.status in {"Submitted","Completed"}: raise HTTPException(409,"Task files are locked while awaiting review or after acceptance")
     if not attachments or len(attachments)>10: raise HTTPException(422,"Select between 1 and 10 task files")
     for upload in attachments:
         original,stored,content_type,extension,size=await store(upload)
@@ -683,7 +821,7 @@ async def upload_task_files(request_id:int,task_id:int,attachments:list[UploadFi
         db.add(DocumentAuditLog(document_id=document.id,actor_id=user.id,action="uploaded_for_design_task",
             details=json.dumps({"design_request":row.request_code,"task":task.task_code})))
     if row.current_stage=="Assigned": add_stage(db,row,"Concept Design",user,notes=f"Work started on {task.task_code}")
-    task.status="In Progress";task.completed_at=None
+    task.status="In Progress";task.completed_at=None;task.submitted_at=None
     if row.assigned_designer_id and row.assigned_designer_id!=user.id:
         notify(db,row.assigned_designer_id,row,f"Task files uploaded: {task.title}",f"{task.assignee.name} uploaded {len(attachments)} file(s) for {row.client.company_name}.",f"design-task-files:{task.id}:{datetime.utcnow().timestamp()}")
     db.commit();return serialize(db,row,True)
@@ -703,6 +841,7 @@ def delete_task_file(request_id:int,task_id:int,document_id:int,user:User=Depend
     if task.design_request_id!=row.id: raise HTTPException(404,"Task file not found")
     if task.assigned_to!=user.id and role_name(user)!="Administrator": raise HTTPException(403,"Only the assigned designer can remove a task deliverable")
     if row.current_stage not in {"Assigned","Concept Design","Revision"}: raise HTTPException(409,"Task files are locked after Internal Review")
+    if task.status in {"Submitted","Completed"}: raise HTTPException(409,"Task files are locked while awaiting review or after acceptance")
     path=STORAGE/current.stored_name
     db.query(DocumentAuditLog).filter_by(document_id=document.id).delete(synchronize_session=False)
     db.query(DocumentVersion).filter_by(document_id=document.id).delete(synchronize_session=False);db.delete(document)

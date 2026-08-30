@@ -658,7 +658,7 @@ class NotificationPreference(Base):
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, unique=True, index=True)
     in_app_enabled = Column(Boolean, nullable=False, default=True)
-    email_enabled = Column(Boolean, nullable=False, default=True)
+    email_enabled = Column(Boolean, nullable=False, default=False)
     sms_enabled = Column(Boolean, nullable=False, default=False)
     enabled_types = Column(Text, nullable=True)
     reminder_lead_minutes = Column(Integer, nullable=False, default=30)
@@ -818,6 +818,20 @@ class UserSession(Base):
     last_seen_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
     expires_at = Column(DateTime, nullable=False, index=True)
     revoked_at = Column(DateTime, nullable=True, index=True)
+    user = relationship("User")
+
+
+class PasswordResetCode(Base):
+    __tablename__ = "password_reset_codes"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    code_hash = Column(String(64), nullable=False, index=True)
+    reset_token_hash = Column(String(64), nullable=True, unique=True, index=True)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    verified_at = Column(DateTime, nullable=True)
+    used_at = Column(DateTime, nullable=True, index=True)
+    attempts = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
     user = relationship("User")
 
 
@@ -1050,11 +1064,16 @@ class DesignTask(Base):
     deadline = Column(DateTime, nullable=False, index=True)
     status = Column(String(30), nullable=False, default="Pending", index=True)
     completed_at = Column(DateTime, nullable=True)
+    submitted_at = Column(DateTime, nullable=True)
+    reviewed_at = Column(DateTime, nullable=True)
+    reviewed_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    review_feedback = Column(Text, nullable=True)
     created_by = Column(Integer, ForeignKey("users.id"), nullable=False)
     created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow, nullable=False)
     assignee = relationship("User", foreign_keys=[assigned_to])
     creator = relationship("User", foreign_keys=[created_by])
+    reviewer = relationship("User", foreign_keys=[reviewed_by])
 
 
 class ProductionHandover(Base):

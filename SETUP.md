@@ -71,6 +71,114 @@ ENFORCE_HTTPS=false
 
 SMTP and WhatsApp values are optional for local testing. Email and WhatsApp delivery will not work until valid provider credentials are supplied.
 
+### Email (SMTP) configuration
+
+Email is used for intentional client-facing actions such as sending quotations, invoices, design-review links, reminders, and meeting invitations. Add the SMTP credentials supplied by your email provider:
+
+```env
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587
+SMTP_USERNAME=mailer@example.com
+SMTP_PASSWORD=replace-with-an-app-password
+SMTP_FROM_EMAIL=mailer@example.com
+SMTP_USE_TLS=true
+SMTP_USE_SSL=false
+```
+
+- Port `587` normally uses TLS (`SMTP_USE_TLS=true`, `SMTP_USE_SSL=false`).
+- Port `465` normally uses SSL (`SMTP_USE_TLS=false`, `SMTP_USE_SSL=true`).
+- For Gmail or Microsoft accounts with multi-factor authentication, use an app password or the provider's supported SMTP credential rather than the normal account password.
+- `SMTP_FROM_EMAIL` must be an address the SMTP account is permitted to send from.
+- Admin values saved in **Settings → Integrations** override the SMTP host, port, username, and password from `.env`. The sender address and TLS/SSL mode still come from `.env`.
+- Restart the backend after changing `.env`. Settings changed in the CRM are loaded at runtime and do not require a backend restart.
+
+Test email by sending a quotation or design for client review to an address you control. Confirm receipt, PDF attachment, secure review link, and the sender shown by the receiving mailbox. For production, configure SPF, DKIM, and DMARC for the sending domain and monitor provider rejection/bounce logs.
+
+### WhatsApp Cloud API configuration
+
+The CRM uses Meta's WhatsApp Cloud API. In Meta for Developers, create or select a Business app, add the WhatsApp product, and connect a WhatsApp Business phone number. Obtain the following values from **WhatsApp → API Setup** and the app settings:
+
+```env
+WHATSAPP_PHONE_NUMBER_ID=your-meta-phone-number-id
+WHATSAPP_ACCESS_TOKEN=your-long-lived-system-user-token
+WHATSAPP_API_URL=
+WHATSAPP_GRAPH_VERSION=v25.0
+WHATSAPP_DEFAULT_COUNTRY_CODE=91
+WHATSAPP_WEBHOOK_VERIFY_TOKEN=replace-with-a-random-secret
+WHATSAPP_APP_SECRET=your-meta-app-secret
+PUBLIC_API_URL=https://crm-api.example.com
+```
+
+The identifiers are different:
+
+- **Phone Number ID** identifies the sending WhatsApp number and is the value this CRM needs in `WHATSAPP_PHONE_NUMBER_ID`.
+- **WhatsApp Business Account ID (WABA ID)** identifies the overall WhatsApp business account. It is used in Meta administration and template management, but it is not entered in the CRM's Phone Number ID field.
+- **Business Manager/Portfolio ID** identifies the Meta business portfolio and is also not the Phone Number ID.
+
+For production, create a Meta System User token with access to the connected WhatsApp Business Account and the required WhatsApp messaging permissions. Do not deploy the temporary token from the API Setup page. Store tokens only in backend secrets or encrypted Admin Settings—never in frontend code or Git.
+
+The default country code is applied only when a user enters a 10-digit local number. The safest input is the complete international number in E.164 form, using digits only (for example `919876543210`). Do not include a leading `+`, spaces, or a domestic trunk prefix.
+
+#### Webhook and delivery tracking
+
+Meta must be able to reach the backend over public HTTPS. `localhost`, a private LAN address, and an HTTP-only URL cannot receive Meta webhooks.
+
+1. Deploy or tunnel the backend to a stable HTTPS address and set `PUBLIC_API_URL` to that origin.
+2. In the Meta app's WhatsApp webhook configuration, use:
+
+   ```text
+   Callback URL: https://crm-api.example.com/api/communications/webhooks/whatsapp
+   Verify token: the exact WHATSAPP_WEBHOOK_VERIFY_TOKEN value
+   ```
+
+3. Subscribe the WhatsApp Business Account to the `messages` webhook field.
+4. Set `WHATSAPP_APP_SECRET` so the CRM verifies the `X-Hub-Signature-256` signature on incoming webhook requests.
+5. Restart the backend after changing webhook environment values.
+
+A successful send response means Meta accepted the request; it does not prove delivery. The CRM remains at **Sending** until webhook events move it through **Sent → Delivered → Read**, or to **Failed** with Meta's error. If records never leave Sending, check the public callback URL, webhook subscription, app mode, phone-number subscription, and Meta webhook delivery logs.
+
+#### The 24-hour customer-service window and client replies
+
+Regular WhatsApp text and document messages are allowed only inside Meta's rolling 24-hour customer-service window. The window opens or renews when the client sends a message to the business number. A delivery receipt or a CRM-created outbound message does not open the window.
+
+For a reliable test:
+
+1. Add the recipient to Meta's allowed test-recipient list while the app is in development mode.
+2. From that recipient phone, send a WhatsApp message to the configured business/test number.
+3. Within 24 hours, create a WhatsApp communication in the CRM using the full international recipient number.
+4. Send a plain text message first, then test a PDF/JPG document attachment.
+5. Verify the CRM delivery timeline reaches Sent, Delivered, and Read as Meta webhooks arrive.
+
+The current CRM webhook records outbound delivery states. It does **not** provide an inbound chat inbox or store the text of client replies. A client reply still opens Meta's 24-hour service window, but staff must currently read/reply to that inbound message in the connected WhatsApp business tooling. Adding a two-way CRM inbox requires inbound message persistence, media download, conversation assignment, and privacy/retention controls.
+
+#### WhatsApp templates
+
+Outside the 24-hour window, Meta requires an approved WhatsApp Message Template. Create and submit templates in WhatsApp Manager under the correct WABA, language, and category; define every variable and any document/image header there, then wait for Meta approval.
+
+The **Message** templates available in CRM Admin Settings are internal text presets only. They help a user prefill a regular communication; they are not Meta-approved templates and the current Communications sender does not issue Meta `template` payloads. Therefore they cannot bypass the 24-hour window. Production support for outbound messages outside the window requires a dedicated Meta-template selector that stores the approved template name/language, validates variables and header media, and sends a Cloud API `template` message.
+
+#### WhatsApp production checklist
+
+- Complete Meta Business verification and put the Meta app in Live mode.
+- Connect and verify the production phone number; confirm its quality and messaging limits.
+- Use a long-lived System User access token and define a rotation/revocation process.
+- Use a public HTTPS API origin and validate webhook signatures with the app secret.
+- Keep the Graph API version configurable and test upgrades before changing versions.
+- Obtain customer opt-in, provide opt-out handling, and follow Meta commerce/messaging policies.
+- Restrict Admin access to credentials and never expose secrets in logs, browser responses, screenshots, or source control.
+- Monitor Failed communications and Meta webhook/API logs; back up communication and audit records.
+- Use durable production storage for uploaded attachments and enforce upload size/type rules.
+- Run the queue worker continuously (the application startup worker processes queued and scheduled communications).
+
+#### WhatsApp troubleshooting
+
+- **HTTP 400:** read the exact Meta error shown on Communications. Common causes are a wrong Phone Number ID, recipient formatting, an unverified test recipient, an expired token, unsupported media, or sending free-form text outside the 24-hour window.
+- **Accepted but not received:** wait for the webhook result. Check that the recipient recently messaged the business, the app/number is subscribed, and Meta did not later report Failed.
+- **Always stays Sending:** the send was accepted but the webhook is missing or cannot reach the public HTTPS callback.
+- **401/403:** verify the token, System User permissions, app access to the WABA/phone, and token expiry.
+- **Attachment failure:** confirm the selected document still exists, its format is supported, and Meta accepts its MIME type and size.
+- **Webhook verification fails:** the callback verify token must exactly match `WHATSAPP_WEBHOOK_VERIFY_TOKEN`.
+
 Start the backend:
 
 ```bash

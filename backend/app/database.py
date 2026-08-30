@@ -211,6 +211,14 @@ def apply_compatibility_migrations():
         version_columns = {column["name"] for column in inspector.get_columns("design_versions")} if "design_versions" in table_names else set()
         if version_columns and "extra_document_ids" not in version_columns:
             connection.execute(text("ALTER TABLE design_versions ADD COLUMN extra_document_ids TEXT"))
+        design_task_columns = {column["name"] for column in inspector.get_columns("design_tasks")} if "design_tasks" in table_names else set()
+        design_task_additions = {
+            "submitted_at": "DATETIME", "reviewed_at": "DATETIME", "reviewed_by": "INTEGER",
+            "review_feedback": "TEXT",
+        }
+        for column_name, definition in design_task_additions.items():
+            if design_task_columns and column_name not in design_task_columns:
+                connection.execute(text(f"ALTER TABLE design_tasks ADD COLUMN {column_name} {definition}"))
         invoice_columns = {column["name"] for column in inspector.get_columns("invoices")} if "invoices" in table_names else set()
         if invoice_columns and "booth_booking_id" not in invoice_columns:
             connection.execute(text("ALTER TABLE invoices ADD COLUMN booth_booking_id INTEGER"))

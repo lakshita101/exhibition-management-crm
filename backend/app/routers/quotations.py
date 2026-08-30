@@ -351,7 +351,18 @@ def delete_quote(quote_id:int,user:User=Depends(require_role(["Sales Executive"]
     quote=get_quote(db,quote_id,user)
     if quote.status!="Draft": raise HTTPException(status_code=409,detail="Only Draft quotations can be deleted")
     attachments=db.query(QuotationAttachment).filter_by(quotation_id=quote.id).all()
-    db.query(QuotationLineItem).filter_by(quotation_id=quote.id).delete();db.query(QuotationStatusHistory).filter_by(quotation_id=quote.id).delete();db.query(QuotationRevision).filter_by(quotation_id=quote.id).delete();db.query(QuotationAttachment).filter_by(quotation_id=quote.id).delete();db.delete(quote);db.commit()
+    # A Draft may have generated preview attachments or abandoned delivery
+    # records. Remove every dependent row before the quotation so the database
+    # cannot reject an otherwise valid Draft deletion.
+    db.query(QuotationResponseToken).filter_by(quotation_id=quote.id).delete(synchronize_session=False)
+    db.query(QuotationDeliveryLog).filter_by(quotation_id=quote.id).delete(synchronize_session=False)
+    db.query(QuotationLineItem).filter_by(quotation_id=quote.id).delete(synchronize_session=False)
+    db.query(QuotationStatusHistory).filter_by(quotation_id=quote.id).delete(synchronize_session=False)
+    db.query(QuotationRevision).filter_by(quotation_id=quote.id).delete(synchronize_session=False)
+    db.query(QuotationAttachment).filter_by(quotation_id=quote.id).delete(synchronize_session=False)
+    db.query(BoothBooking).filter_by(quotation_id=quote.id).update({BoothBooking.quotation_id:None},synchronize_session=False)
+    db.query(Invoice).filter_by(quotation_id=quote.id).update({Invoice.quotation_id:None},synchronize_session=False)
+    db.delete(quote);db.commit()
     for attachment in attachments:
         path=DESIGN_UPLOADS/attachment.stored_name
         if path.is_file(): path.unlink()

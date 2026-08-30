@@ -21,7 +21,7 @@ TYPES = ["New Lead Assigned", "Task Reminder", "Meeting Reminder", "Payment Due"
 
 class PreferencePayload(BaseModel):
     in_app_enabled: bool = True
-    email_enabled: bool = True
+    email_enabled: bool = False
     sms_enabled: bool = False
     enabled_types: list[str] = Field(default_factory=lambda: TYPES.copy())
     reminder_lead_minutes: int = Field(default=30, ge=0, le=10080)
@@ -56,7 +56,13 @@ def send_email(db, user, notification):
 
 
 def create_notification(db, recipient_id, notification_type, title, message, related_module=None, related_record_id=None,
-                        action_url=None, idempotency_key=None, deliver_email=True):
+                        action_url=None, idempotency_key=None, deliver_email=False):
+    """Create an in-app notification.
+
+    Email is deliberately opt-in. Business actions that communicate with a client
+    (design review, quotation, invoice, password reset, and communications) use
+    their explicit mail senders instead of turning every internal alert into mail.
+    """
     if not recipient_id: return None
     if notification_type not in TYPES: raise ValueError(f"Unsupported notification type: {notification_type}")
     if idempotency_key:
@@ -164,6 +170,7 @@ def process_scheduled_notifications(db):
                                 f"{exhibition.name} starts on {exhibition.start_date} at {exhibition.venue or 'the configured venue'}.",
                                 "Exhibition", exhibition.id, "/exhibitions", f"exhibition-reminder:{exhibition.id}:{user.id}")
     db.commit()
+    suppress_legacy_notification_emails(db)
     dispatch_pending_emails(db)
 
 
@@ -179,3 +186,19 @@ def dispatch_pending_emails(db):
             attempt.status = "Failed"; attempt.error = str(exc)[:500]
         attempt.attempted_at = datetime.utcnow()
     if attempts: db.commit()
+
+
+def suppress_legacy_notification_emails(db):
+    """Prevent queued alerts created by the old email-by-default behaviour from sending."""
+    rules = get_plain_setting(db, "notifications.rules", {}) or {}
+    allowed_types = set(rules.get("essential_email_types", []))
+    attempts = db.query(NotificationDeliveryAttempt).filter_by(channel="Email", status="Pending").all()
+    for attempt in attempts:
+        notification = db.query(Notification).filter_by(id=attempt.notification_id).first()
+        if notification and notification.notification_type in allowed_types:
+            continue
+        attempt.status = "Suppressed"
+        attempt.error = "Internal CRM notification; email delivery is not required."
+        attempt.attempted_at = datetime.utcnow()
+    if attempts:
+        db.commit()
