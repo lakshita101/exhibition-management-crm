@@ -12,13 +12,17 @@ from app.routers import admin, auth, booths, clients, communications, dashboard,
 from app.dependencies import require_role
 from app.rbac import seed_rbac
 from app.security import SecurityMiddleware
-from app.config import cors_allowed_origins, data_path, initial_admin_password
+from app.config import (cors_allowed_origins, data_path, initial_admin_password,
+                        use_startup_schema_compatibility, validate_deployment_configuration)
 
 reservation_expiry_stop = Event()
 
-# Create database tables
-Base.metadata.create_all(bind=engine)
-apply_compatibility_migrations()
+validate_deployment_configuration()
+# Local/demo databases retain the established automatic bootstrap behavior.
+# Staging and production schemas are advanced explicitly with Alembic.
+if use_startup_schema_compatibility():
+    Base.metadata.create_all(bind=engine)
+    apply_compatibility_migrations()
 
 app = FastAPI(title="Globesctive CRM API", version="4.0")
 app.add_middleware(SecurityMiddleware)

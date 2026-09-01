@@ -55,42 +55,70 @@ def _audit_value(value):
         return value
 
 
+_AUDIT_BUSINESS_LABELS = {
+    "company_name": "Company Name", "company": "Company Name", "client_name": "Client Name",
+    "request": "Design No.", "request_code": "Design No.", "quotation": "Quotation No.",
+    "quote_number": "Quotation No.", "invoice": "Invoice No.", "invoice_number": "Invoice No.",
+    "lead": "Lead No.", "lead_code": "Lead No.", "client_code": "Client No.",
+    "document_code": "Document No.", "task_code": "Task No.", "booth_number": "Booth No.",
+    "exhibition_name": "Exhibition", "status": "Status", "stage": "Stage", "reason": "Reason",
+    "comments": "Comments", "feedback": "Feedback", "notes": "Notes", "details": "Details",
+    "version": "Version", "role": "Role", "name": "Name", "action": "Action",
+}
+_AUDIT_TECHNICAL_KEYS = {
+    "path", "route", "endpoint", "url", "uri", "method", "payload", "request_body", "response_body",
+    "query", "query_params", "headers", "database", "database_field", "table", "column", "model",
+    "user_id", "client_id", "lead_id", "quotation_id", "invoice_id", "design_request_id", "record_id",
+    "access_token", "refresh_token", "token", "secret", "password", "api_key",
+}
+_AUDIT_TECHNICAL_TEXT = re.compile(
+    r"(?:^|\s)(?:GET|POST|PUT|PATCH|DELETE)\s+/|(?:^|[\s\"'])/(?:api|auth)/|"
+    r"https?://(?:localhost|127\.0\.0\.1)|\b(?:SELECT|INSERT|UPDATE|DELETE)\s+\w+\s+(?:FROM|INTO|SET)\b",
+    re.IGNORECASE,
+)
+
+
+def _safe_audit_text(value):
+    """Return business text only; never expose routes, credentials or developer payloads."""
+    if isinstance(value, (dict, list, tuple, set)):
+        return None
+    text = str(value).strip()
+    if not text or _AUDIT_TECHNICAL_TEXT.search(text):
+        return None
+    return text
+
+
 def _audit_display(value):
-    """Turn stored audit payloads into concise business-readable text."""
+    """Turn stored audit payloads into allowlisted, business-readable text."""
     value = _audit_value(value)
     if value in (None, "", {}, []):
         return "—"
     if isinstance(value, dict):
-        labels = {
-            "company_name": "Company Name", "company": "Company Name", "request": "Design No.",
-            "request_code": "Design No.", "quotation": "Quotation No.", "quote_number": "Quotation No.",
-            "invoice": "Invoice No.", "invoice_number": "Invoice No.", "lead": "Lead No.",
-            "lead_code": "Lead No.", "status": "Status", "stage": "Stage", "reason": "Reason",
-            "comments": "Comments", "feedback": "Feedback", "notes": "Notes", "version": "Version",
-            "files": "Files", "path": "Record",
-        }
         parts = []
         for key, item in value.items():
-            if item in (None, "", [], {}):
+            normalized_key = str(key).strip().lower()
+            if normalized_key in _AUDIT_TECHNICAL_KEYS or normalized_key not in _AUDIT_BUSINESS_LABELS:
                 continue
-            label = labels.get(key, key.replace("_", " ").title())
-            rendered = ", ".join(map(str, item)) if isinstance(item, list) else str(item)
-            parts.append(f"{label}: {rendered}")
+            items = item if isinstance(item, list) else [item]
+            rendered = ", ".join(filter(None, (_safe_audit_text(entry) for entry in items)))
+            if rendered:
+                parts.append(f"{_AUDIT_BUSINESS_LABELS[normalized_key]}: {rendered}")
         return " | ".join(parts) or "—"
     if isinstance(value, list):
-        return ", ".join(map(str, value)) or "—"
-    return str(value)
+        rendered = ", ".join(filter(None, (_safe_audit_text(item) for item in value)))
+        return rendered or "—"
+    return _safe_audit_text(value) or "—"
 
 
 def _audit_action(action, module):
     match = re.match(r"^(POST|PUT|PATCH|DELETE|GET)\s+(.+)$", action or "")
     if not match:
-        return (action or "Activity recorded").replace("_", " ")
+        return (_safe_audit_text((action or "Activity recorded").replace("_", " ")) or "Activity Recorded")
     method, path = match.groups()
     detail = path.rstrip("/").split("/")[-1].replace("-", " ")
     verbs = {"POST": "Created or submitted", "PUT": "Updated", "PATCH": "Updated", "DELETE": "Deleted", "GET": "Viewed"}
     if path.endswith("/run") and "report" in path:
-        return "Generated report"
+        return "Report Generated"
     return f"{verbs[method]} {detail if not detail.isdigit() else module.rstrip('s')}"
 
 
@@ -101,7 +129,7 @@ def _audit_identifier(old_value, new_value):
         if isinstance(value, dict):
             for key in keys:
                 if value.get(key):
-                    return str(value[key])
+                    return _safe_audit_text(value[key]) or "—"
     return "—"
 
 
@@ -110,7 +138,7 @@ def _audit_company(old_value, new_value):
         if isinstance(value, dict):
             for key in ("company_name", "company", "client_name", "client"):
                 if value.get(key):
-                    return str(value[key])
+                    return _safe_audit_text(value[key]) or "—"
     return "—"
 
 
@@ -119,7 +147,7 @@ def _audit_reason(old_value, new_value):
         if isinstance(value, dict):
             for key in ("reason", "comments", "feedback", "notes", "details"):
                 if value.get(key):
-                    return str(value[key])
+                    return _safe_audit_text(value[key]) or "—"
     return "—"
 
 
@@ -140,13 +168,21 @@ def serialize_audit_event(event, user_name=None):
     """
     old_value, new_value = _audit_value(event.old_value), _audit_value(event.new_value)
     performed_by = user_name or event.user_email or "System"
+    action = _audit_action(event.action, event.module)
+    old_display = _audit_display(old_value)
+    new_display = _audit_display(new_value)
+    if action == "Report Generated":
+        # Historical report events stored their HTTP route as the new value.
+        # Present the business outcome instead, without mutating immutable logs.
+        old_display = "—"
+        new_display = "Report generated successfully"
     return {
-        "id": event.id, "log_id": event.log_code, "performed_by": performed_by,
+        "log_id": event.log_code, "performed_by": _safe_audit_text(performed_by) or "System",
         "timestamp": event.occurred_at, "date": event.occurred_at.date(), "time": event.occurred_at.time(),
-        "module": event.module, "action": _audit_action(event.action, event.module),
+        "module": _safe_audit_text(event.module) or "General", "action": action,
         "company_name": _audit_company(old_value, new_value), "record_number": _audit_identifier(old_value, new_value),
-        "old_value_display": _audit_display(old_value), "new_value_display": _audit_display(new_value),
-        "reason_comments": _audit_reason(old_value, new_value), "status": event.status,
+        "old_value_display": old_display, "new_value_display": new_display,
+        "reason_comments": _audit_reason(old_value, new_value), "status": _safe_audit_text(event.status) or "Recorded",
     }
 
 
@@ -259,7 +295,7 @@ def immutable_audit(event_id: int):
 @router.get("/admin/audit-export", dependencies=[Depends(require_role(["Administrator"]))])
 def export_audit(user: str | None = None, module: str | None = None, date_from: datetime.date | None = None, date_to: datetime.date | None = None, db: Session = Depends(get_db)):
     stream = StringIO(); writer = csv.writer(stream)
-    writer.writerow(["Log ID", "Company Name", "Record / Quotation / Design No.", "Action", "Old Value", "New Value", "Date", "Time", "Performed By", "Reason / Comments", "Module", "Status"])
+    writer.writerow(["Log ID", "Company Name", "Record No.", "Action", "Previous Information", "Details", "Date", "Time", "Performed By", "Reason / Comments", "Module", "Status"])
     query=db.query(SystemAuditEvent)
     if user:
         term=f"%{user.strip().lower()}%";query=query.outerjoin(User,SystemAuditEvent.user_id==User.id).filter(or_(func.lower(SystemAuditEvent.user_email).like(term),func.lower(User.name).like(term)))

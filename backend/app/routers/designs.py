@@ -16,7 +16,7 @@ from PyPDF2 import PdfReader, PdfWriter
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse, HTMLResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
@@ -30,6 +30,7 @@ from app.models import (
 )
 from app.settings_service import smtp_settings
 from app.config import data_path, public_api_url
+from app.config import business_today
 router = APIRouter(prefix="/api/designs", tags=["Design Team"])
 public_router = APIRouter(prefix="/api/design-review", tags=["Design Client Review"])
 STAGES = ["New Request", "Brief Received", "Assigned", "Concept Design", "Internal Review", "Client Review", "Revision", "Client Approval"]
@@ -61,6 +62,13 @@ class BriefPayload(BaseModel):
     special_structures: str | None = None
     previous_booth_references: str | None = None
 
+    @field_validator("required_delivery_date")
+    @classmethod
+    def delivery_date_cannot_be_in_the_past(cls, value):
+        if value < business_today():
+            raise ValueError("Required delivery date must be today or a future date")
+        return value
+
 
 class AssignPayload(BaseModel):
     designer_id: int
@@ -91,6 +99,13 @@ class DesignRequestCreate(BaseModel):
     exhibition_id: int | None = None
     requirements: str | None = None
     required_delivery_date: date | None = None
+
+    @field_validator("required_delivery_date")
+    @classmethod
+    def delivery_date_cannot_be_in_the_past(cls, value):
+        if value is not None and value < business_today():
+            raise ValueError("Required delivery date must be today or a future date")
+        return value
 
 
 def role_name(user):
@@ -445,10 +460,13 @@ def create_from_lead(lead_id: int, payload: DesignRequestCreate,
     exhibition = db.query(Exhibition).filter_by(id=payload.exhibition_id).first() if payload.exhibition_id else None
     if payload.exhibition_id and not exhibition:
         raise HTTPException(404, "Exhibition not found")
+    delivery_date = payload.required_delivery_date or (exhibition.start_date if exhibition else None)
+    if delivery_date and delivery_date < business_today():
+        raise HTTPException(422, "Required delivery date must be today or a future date")
     row = DesignRequest(client_id=client.id, lead_id=lead.id, exhibition_id=payload.exhibition_id,
         sales_executive_id=lead.assigned_to or user.id, status="New Request", current_stage="New Request",
         design_requirements=payload.requirements or lead.notes,
-        required_delivery_date=payload.required_delivery_date or (exhibition.start_date if exhibition else None))
+        required_delivery_date=delivery_date)
     db.add(row); db.flush(); row.request_code=f"DESIGN-{row.id:06d}"
     db.add(DesignStageHistory(design_request_id=row.id, stage="New Request", status="Completed",
         responsible_user_id=user.id, notes="Created from qualified design lead", completed_at=datetime.utcnow()))

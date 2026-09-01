@@ -2,12 +2,13 @@ import hashlib
 import json
 import tempfile
 import unittest
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -69,6 +70,14 @@ class DesignReviewTests(unittest.TestCase):
         self.assertEqual(created["client_type"], "Booth Client")
         self.assertEqual(created["workflow_stage"], "Booth Client Created")
         self.assertEqual(created["account_manager_id"], self.sales.id)
+
+    def test_required_delivery_date_rejects_past_and_accepts_today(self):
+        values = dict(open_sides=1, design_requirements="Layout", client_objectives="Launch")
+        with self.assertRaises(ValidationError) as invalid:
+            designs.BriefPayload(**values, required_delivery_date=date.today() - timedelta(days=1))
+        self.assertIn("today or a future date", str(invalid.exception))
+        valid = designs.BriefPayload(**values, required_delivery_date=date.today())
+        self.assertEqual(valid.required_delivery_date, date.today())
 
     def test_created_lead_is_always_assigned_to_authenticated_sales_executive(self):
         other = User(name="Other Sales", email="other-sales@example.com", password_hash="x", role_id=self.sales.role_id)
@@ -197,6 +206,29 @@ class DesignReviewTests(unittest.TestCase):
         self.assertEqual(item["performed_by"], "Sales")
         self.assertEqual(item["reason_comments"], "Ready")
         self.assertNotIn("/api/", item["action"])
+
+    def test_report_audit_hides_route_and_shows_business_outcome(self):
+        event = SystemAuditEvent(log_code="AUD-REPORT", user_email=self.sales.email, occurred_at=datetime.utcnow(),
+            module="Reports", action="POST /api/reports/run", old_value=None,
+            new_value=json.dumps({"path": "/api/reports/run"}), status="Success")
+        self.db.add(event); self.db.commit()
+        item = serialize_audit_event(event, self.sales.name)
+        self.assertEqual(item["action"], "Report Generated")
+        self.assertEqual(item["new_value_display"], "Report generated successfully")
+        self.assertEqual(item["record_number"], "—")
+        self.assertNotIn("/api/", json.dumps(item, default=str))
+
+    def test_audit_payload_only_exposes_allowlisted_business_fields(self):
+        event = SystemAuditEvent(log_code="AUD-SAFE", user_email=self.sales.email, occurred_at=datetime.utcnow(),
+            module="Design", action="Updated design", old_value=None,
+            new_value=json.dumps({"company_name": "Acme", "status": "Approved", "path": "/api/designs/12",
+                                  "user_id": 99, "database_field": "design_request_id"}), status="Success")
+        self.db.add(event); self.db.commit()
+        item = serialize_audit_event(event, self.sales.name)
+        self.assertIn("Company Name: Acme", item["new_value_display"])
+        self.assertIn("Status: Approved", item["new_value_display"])
+        self.assertNotIn("/api/", json.dumps(item, default=str))
+        self.assertNotIn("database_field", json.dumps(item, default=str))
 
     def test_internal_design_alerts_do_not_send_email(self):
         with patch("app.routers.notifications.create_notification") as create:

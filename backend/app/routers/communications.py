@@ -13,7 +13,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, EmailStr, Field, TypeAdapter, model_validator
+from pydantic import BaseModel, EmailStr, TypeAdapter, model_validator
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
@@ -37,9 +37,11 @@ DOCUMENT_STORAGE = data_path("document_storage")
 class MessagePayload(BaseModel):
     channel: str
     message_type: str
-    client_id: int | None = None
+    client_id: int
     recipient_name: str | None = None
-    recipient_address: str = Field(min_length=3)
+    # Accepted for backward compatibility with older clients, but deliberately
+    # ignored by the API. Delivery addresses are always resolved from client_id.
+    recipient_address: str | None = None
     subject: str | None = None
     body: str = ""
     related_module: str | None = None
@@ -53,9 +55,6 @@ class MessagePayload(BaseModel):
     def validate_message(self):
         allowed = EMAIL_TYPES if self.channel == "Email" else WHATSAPP_TYPES if self.channel == "WhatsApp" else []
         if self.message_type not in allowed: raise ValueError("Invalid channel or message type")
-        if self.channel == "Email": TypeAdapter(EmailStr).validate_python(self.recipient_address)
-        if self.channel == "WhatsApp":
-            self.recipient_address = normalize_whatsapp_recipient(self.recipient_address)
         if not self.body.strip(): raise ValueError("Message body is required")
         if self.scheduled_at:
             # Browser date-time values are submitted as ISO-8601 timestamps with
@@ -83,6 +82,27 @@ def normalize_whatsapp_recipient(value, default_country_code=None):
     if not 8<=len(recipient)<=15:
         raise ValueError("WhatsApp number must contain 8 to 15 digits and include the country code")
     return recipient
+
+
+def client_recipient(db, client, channel):
+    """Resolve a delivery address only from the selected CRM client record."""
+    if channel == "Email":
+        address = (client.email or "").strip()
+        if not address:
+            raise HTTPException(status_code=422, detail="The selected client does not have a saved email address")
+        try:
+            TypeAdapter(EmailStr).validate_python(address)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="The selected client's saved email address is invalid") from exc
+        return address
+    if channel == "WhatsApp":
+        if not (client.phone or "").strip():
+            raise HTTPException(status_code=422, detail="The selected client does not have a saved WhatsApp number")
+        try:
+            return normalize_whatsapp_recipient(client.phone, whatsapp_settings(db)["default_country_code"])
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=f"The selected client's saved WhatsApp number is invalid: {exc}") from exc
+    raise HTTPException(status_code=422, detail="Invalid communication channel")
 
 
 def query_for(db, user):
@@ -250,16 +270,15 @@ def list_messages(channel:str|None=None,message_status:str|None=Query(None,alias
 @router.post("",status_code=status.HTTP_201_CREATED)
 def create(payload:MessagePayload,user:User=Depends(require_role(ROLES)),db:Session=Depends(get_db)):
     if payload.message_type not in allowed_types(user).get(payload.channel,[]):raise HTTPException(status_code=403,detail="This communication type is not allowed for your role")
-    client=None
-    if payload.client_id:
-        client=db.query(Client).filter_by(id=payload.client_id,is_archived=False).first()
-        if not client:raise HTTPException(status_code=404,detail="Client not found")
-        if user.role.name=="Sales Executive" and client.assigned_to!=user.id:raise HTTPException(status_code=403,detail="Client is not assigned to you")
+    client=db.query(Client).filter_by(id=payload.client_id,is_archived=False).first()
+    if not client:raise HTTPException(status_code=404,detail="Client not found")
+    if user.role.name=="Sales Executive" and client.assigned_to!=user.id:raise HTTPException(status_code=403,detail="Client is not assigned to you")
+    recipient_address=client_recipient(db,client,payload.channel)
     body=payload.body
     if payload.document_id and payload.channel=="Email":body=f"{body}\n\nSecure document link: {secure_link(db,payload.document_id,user.id)}"
     state="Scheduled" if payload.scheduled_at else "Queued" if payload.send_now else "Draft"
-    row=OutboundCommunication(channel=payload.channel,message_type=payload.message_type,recipient_name=payload.recipient_name,
-        recipient_address=payload.recipient_address.strip(),subject=payload.subject,body=body,status=state,related_module=payload.related_module,
+    row=OutboundCommunication(channel=payload.channel,message_type=payload.message_type,recipient_name=client.company_name,
+        recipient_address=recipient_address,subject=payload.subject,body=body,status=state,related_module=payload.related_module,
         related_record_id=payload.related_record_id,client_id=payload.client_id,document_id=payload.document_id,scheduled_at=payload.scheduled_at,
         queued_at=datetime.utcnow() if state=="Queued" else None,event_start_at=payload.meeting_start_at,event_end_at=payload.meeting_end_at,
         created_by=user.id)

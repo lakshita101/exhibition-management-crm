@@ -70,7 +70,10 @@ APP_DATA_DIR=.
 DATABASE_URL=sqlite:///./auth_app.db
 ACCESS_TOKEN_EXPIRE_MINUTES=60
 ENFORCE_HTTPS=false
+RUN_STARTUP_SCHEMA_COMPATIBILITY=true
 ```
+
+Staging and production configuration templates are included as `backend/.env.staging.example` and `backend/.env.production.example`. Those environments require PostgreSQL, public HTTPS URLs, separate secrets, durable storage, and `RUN_STARTUP_SCHEMA_COMPATIBILITY=false`. Apply the database migration before starting the API. See [MIGRATIONS.md](MIGRATIONS.md) for the safe migration and cutover procedure.
 
 SMTP and WhatsApp values are optional for local testing. Email and WhatsApp delivery will not work until valid provider credentials are supplied.
 

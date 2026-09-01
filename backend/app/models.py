@@ -241,7 +241,7 @@ class QuotationDeliveryLog(Base):
     recipient = Column(String(120), nullable=False)
     subject = Column(String(255), nullable=False)
     message = Column(Text, nullable=True)
-    delivery_status = Column(String(40), nullable=False)
+    delivery_status = Column(String(255), nullable=False)
     sent_by = Column(Integer, ForeignKey("users.id"), nullable=False)
     sent_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
 

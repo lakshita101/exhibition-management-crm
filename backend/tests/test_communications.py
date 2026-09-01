@@ -6,6 +6,11 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from app.database import Base
+from app.models import Client, OutboundCommunication, Role, User
 from app.routers import communications
 
 
@@ -53,6 +58,7 @@ class CommunicationsTests(unittest.TestCase):
         payload = communications.MessagePayload(
             channel="WhatsApp",
             message_type="Document Link",
+            client_id=1,
             recipient_address="+91 9306304029",
             body="Document link",
             scheduled_at=scheduled,
@@ -98,6 +104,69 @@ class CommunicationsTests(unittest.TestCase):
         asyncio.run(communications.whatsapp_webhook(FakeRequest(payload), db))
         self.assertEqual(row.status, "Failed")
         self.assertIn("131047", row.error)
+
+
+class ClientBoundRecipientTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(self.engine)
+        self.db = sessionmaker(bind=self.engine)()
+        role = Role(name="Sales Executive")
+        self.db.add(role); self.db.flush()
+        self.user = User(name="Sales One", email="sales@example.test", password_hash="test", role_id=role.id)
+        self.db.add(self.user); self.db.flush()
+        self.clients = [
+            Client(company_name="Alpha Client", email="alpha@example.com", phone="+91 90000 00001", assigned_to=self.user.id),
+            Client(company_name="Beta Client", email="beta@example.org", phone="+44 7700 900002", assigned_to=self.user.id),
+        ]
+        self.db.add_all(self.clients); self.db.commit()
+
+    def tearDown(self):
+        self.db.close(); self.engine.dispose()
+
+    def _create(self, client, channel):
+        payload = communications.MessagePayload(
+            channel=channel,
+            message_type="Quotation" if channel == "Email" else "Customer Support",
+            client_id=client.id,
+            recipient_name="Overridden Name",
+            recipient_address="wrong-recipient@example.test" if channel == "Email" else "+1 202 555 0199",
+            subject="Client contact test" if channel == "Email" else None,
+            body="Contact routing test",
+        )
+        communications.create(payload, self.user, self.db)
+        return self.db.query(OutboundCommunication).order_by(OutboundCommunication.id.desc()).first()
+
+    def test_two_clients_use_their_saved_email_in_smtp_messages(self):
+        sent = []
+
+        class FakeSmtp:
+            def __init__(self, *_args, **_kwargs): pass
+            def __enter__(self): return self
+            def __exit__(self, *_args): return False
+            def starttls(self): pass
+            def login(self, *_args): pass
+            def send_message(self, message): sent.append(message)
+
+        rows = [self._create(client, "Email") for client in self.clients]
+        with patch.object(communications, "smtp_settings", return_value={"host":"smtp.example.test","port":587,"username":None,"password":None,"sender":"crm@example.test","use_tls":False,"use_ssl":False}), patch.object(communications.smtplib, "SMTP", FakeSmtp):
+            for row in rows: communications.send_email(self.db, row)
+        self.assertEqual([row.recipient_address for row in rows], ["alpha@example.com", "beta@example.org"])
+        self.assertEqual([message["To"] for message in sent], ["alpha@example.com", "beta@example.org"])
+
+    def test_two_clients_use_their_saved_numbers_in_meta_payloads(self):
+        rows = [self._create(client, "WhatsApp") for client in self.clients]
+        calls = []
+
+        def urlopen(request, timeout=0):
+            calls.append(json.loads(request.data))
+            return FakeResponse()
+
+        config = {"phone_id":"123", "access_token":"provider-token", "api_url":"https://graph.example.test/messages", "graph_version":"v25.0", "default_country_code":"91"}
+        with patch.object(communications, "whatsapp_settings", return_value=config), patch.object(communications.urllib.request, "urlopen", side_effect=urlopen):
+            for row in rows: communications.send_whatsapp(self.db, row)
+        self.assertEqual([row.recipient_address for row in rows], ["919000000001", "447700900002"])
+        self.assertEqual([payload["to"] for payload in calls], ["919000000001", "447700900002"])
 
 
 if __name__ == "__main__": unittest.main()

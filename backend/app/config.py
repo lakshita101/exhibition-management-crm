@@ -1,5 +1,7 @@
 import os
 from pathlib import Path
+from datetime import datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from dotenv import load_dotenv
 
 
@@ -9,9 +11,20 @@ APP_ENV = os.getenv("APP_ENV", "development").strip().lower()
 DATA_DIR = Path(os.getenv("APP_DATA_DIR", str(BASE_DIR))).expanduser().resolve()
 DEVELOPMENT_SECRET = "development-only-secret-change-before-production-2026"
 
+if APP_ENV not in {"development", "staging", "production", "test"}:
+    raise RuntimeError("APP_ENV must be development, staging, production, or test")
+
 
 def data_path(name: str) -> Path:
     return DATA_DIR / name
+
+
+def business_today():
+    zone_name = os.getenv("APP_TIME_ZONE", "Asia/Kolkata")
+    try:
+        return datetime.now(ZoneInfo(zone_name)).date()
+    except ZoneInfoNotFoundError as exc:
+        raise RuntimeError(f"APP_TIME_ZONE is invalid: {zone_name}") from exc
 
 
 def public_api_url() -> str:
@@ -42,3 +55,23 @@ def initial_admin_password() -> str:
     if APP_ENV == "production" and value == "admin123":
         raise RuntimeError("INITIAL_ADMIN_PASSWORD must be configured for production")
     return value
+
+
+def use_startup_schema_compatibility() -> bool:
+    """Keep legacy local demos working; deployments use Alembic explicitly."""
+    default = "true" if APP_ENV in {"development", "test"} else "false"
+    return os.getenv("RUN_STARTUP_SCHEMA_COMPATIBILITY", default).lower() in {"1", "true", "yes"}
+
+
+def validate_deployment_configuration() -> None:
+    if APP_ENV not in {"staging", "production"}:
+        return
+    required = ["DATABASE_URL", "SECRET_KEY", "SETTINGS_ENCRYPTION_KEY", "PUBLIC_API_URL", "CORS_ALLOWED_ORIGINS"]
+    missing = [name for name in required if not os.getenv(name, "").strip()]
+    if missing:
+        raise RuntimeError(f"Missing required {APP_ENV} configuration: {', '.join(missing)}")
+    database_url = os.getenv("DATABASE_URL", "")
+    if not database_url.startswith(("postgresql://", "postgresql+psycopg2://")):
+        raise RuntimeError(f"DATABASE_URL must use PostgreSQL in {APP_ENV}")
+    if "localhost" in public_api_url() or not public_api_url().startswith("https://"):
+        raise RuntimeError(f"PUBLIC_API_URL must be a public HTTPS URL in {APP_ENV}")

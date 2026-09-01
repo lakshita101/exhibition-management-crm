@@ -1,0 +1,123 @@
+"""Guarded one-time copy from the current SQLite/PostgreSQL DB to PostgreSQL.
+
+The target must be empty. The script creates the current Alembic schema first,
+copies common columns in dependency order inside one transaction, resets PostgreSQL
+sequences, and records the Alembic revision. It never deletes source data.
+"""
+import argparse
+import os
+import subprocess
+import sys
+
+from sqlalchemy import MetaData, and_, create_engine, func, inspect, select, text
+
+
+def verify_foreign_keys(connection, metadata):
+    """Fail the transaction if any copied foreign-key value has no parent row."""
+    violations = []
+    for table in metadata.tables.values():
+        if table.name == "alembic_version":
+            continue
+        for constraint in table.foreign_key_constraints:
+            elements = list(constraint.elements)
+            if not elements:
+                continue
+            parent = elements[0].column.table
+            child_alias = table.alias("child")
+            parent_alias = parent.alias("parent")
+            joins = [
+                child_alias.c[element.parent.name] == parent_alias.c[element.column.name]
+                for element in elements
+            ]
+            populated = and_(*[child_alias.c[element.parent.name].is_not(None) for element in elements])
+            missing = parent_alias.c[elements[0].column.name].is_(None)
+            count = connection.execute(
+                select(func.count())
+                .select_from(child_alias.outerjoin(parent_alias, and_(*joins)))
+                .where(populated, missing)
+            ).scalar_one()
+            if count:
+                columns = ", ".join(element.parent.name for element in elements)
+                violations.append(f"{table.name}({columns}) -> {parent.name}: {count} orphan row(s)")
+    if violations:
+        raise RuntimeError("Foreign-key verification failed: " + "; ".join(violations))
+
+
+def parse_args():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--source", default=os.getenv("SOURCE_DATABASE_URL"))
+    parser.add_argument("--target", default=os.getenv("TARGET_DATABASE_URL"))
+    parser.add_argument("--execute", action="store_true", help="perform the copy; otherwise run preflight only")
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+    if not args.source or not args.target:
+        raise SystemExit("Set SOURCE_DATABASE_URL and TARGET_DATABASE_URL or pass --source and --target")
+    if args.source == args.target:
+        raise SystemExit("Source and target databases must be different")
+    if not args.target.startswith(("postgresql://", "postgresql+psycopg2://")):
+        raise SystemExit("The target must be PostgreSQL")
+
+    source_engine = create_engine(args.source)
+    target_engine = create_engine(args.target)
+    source_tables = set(inspect(source_engine).get_table_names())
+    target_tables = set(inspect(target_engine).get_table_names()) - {"alembic_version"}
+    nonempty = []
+    with target_engine.connect() as connection:
+        for table in target_tables:
+            if connection.execute(text(f'SELECT 1 FROM "{table}" LIMIT 1')).first():
+                nonempty.append(table)
+    if nonempty:
+        raise SystemExit(f"Target is not empty; refusing to overwrite tables: {', '.join(sorted(nonempty))}")
+    print(f"Preflight passed: {len(source_tables)} source tables; empty PostgreSQL target.")
+    if not args.execute:
+        print("No data changed. Re-run with --execute after taking and verifying a source backup.")
+        return
+
+    migration_env = dict(os.environ, DATABASE_URL=args.target, APP_ENV="development")
+    subprocess.run([sys.executable, "-m", "alembic", "-c", "alembic.ini", "upgrade", "head"],
+                   check=True, env=migration_env)
+    source_meta = MetaData(); source_meta.reflect(bind=source_engine)
+    target_meta = MetaData(); target_meta.reflect(bind=target_engine)
+    copied = {}
+    with source_engine.connect() as source, target_engine.begin() as target:
+        # The live schema contains intentional circular references (for example,
+        # bookings <-> quotations/invoices and designs <-> final versions).  A
+        # PostgreSQL owner-level migration session may suppress trigger checks
+        # while all tables are copied.  Integrity is then checked explicitly
+        # below before the transaction can commit.
+        target.execute(text("SET LOCAL session_replication_role = replica"))
+        for target_table in target_meta.sorted_tables:
+            if target_table.name == "alembic_version" or target_table.name not in source_meta.tables:
+                continue
+            source_table = source_meta.tables[target_table.name]
+            common = [column.name for column in target_table.columns if column.name in source_table.columns]
+            rows = [dict(row._mapping) for row in source.execute(select(*(source_table.c[name] for name in common)))]
+            if rows:
+                target.execute(target_table.insert(), rows)
+            copied[target_table.name] = len(rows)
+            target_count = target.execute(select(func.count()).select_from(target_table)).scalar_one()
+            if target_count != len(rows):
+                raise RuntimeError(
+                    f"Row-count verification failed for {target_table.name}: "
+                    f"source={len(rows)}, target={target_count}"
+                )
+        target.execute(text("SET LOCAL session_replication_role = origin"))
+        verify_foreign_keys(target, target_meta)
+        for table in target_meta.sorted_tables:
+            if "id" not in table.c or table.name == "alembic_version":
+                continue
+            sequence = target.execute(text("SELECT pg_get_serial_sequence(:table_name, 'id')"),
+                                      {"table_name": table.name}).scalar()
+            if sequence:
+                maximum = target.execute(select(func.max(table.c.id))).scalar() or 0
+                target.execute(text("SELECT setval(CAST(:sequence AS regclass), :value, :called)"),
+                               {"sequence": sequence, "value": max(maximum, 1), "called": bool(maximum)})
+    print("Migration completed and row counts verified: " +
+          ", ".join(f"{name}={count}" for name, count in sorted(copied.items())))
+
+
+if __name__ == "__main__":
+    main()
