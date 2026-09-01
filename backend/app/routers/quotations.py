@@ -24,7 +24,7 @@ from app.models import (Booth, BoothAuditLog, BoothBooking, BusinessDocument, Cl
                         QuotationAttachment, QuotationResponseToken, QuotationStatusHistory, User)
 from app.routers.notifications import create_notification, notify_managers
 from app.settings_service import smtp_settings
-from app.config import data_path, public_api_url
+from app.config import data_path, external_action_url
 
 router = APIRouter(prefix="/api/quotations", tags=["Quotation Management"])
 public_router = APIRouter(prefix="/api/quotation-response", tags=["Quotation Client Response"])
@@ -439,7 +439,9 @@ def send_quote(quote_id:int,payload:DeliveryPayload,user:User=Depends(require_ro
     if quote.status!="Approved": raise HTTPException(status_code=409,detail="Only Approved quotations can be sent")
     client=db.query(Client).filter_by(id=quote.client_id).first();recipient=client.email if client else None
     if not recipient: raise HTTPException(status_code=422,detail="The client does not have a registered email address")
-    raw_token=secrets.token_urlsafe(32);token_hash=hashlib.sha256(raw_token.encode()).hexdigest();public_base=public_api_url();response_url=f"{public_base}/api/quotation-response/{raw_token}"
+    raw_token=secrets.token_urlsafe(32);token_hash=hashlib.sha256(raw_token.encode()).hexdigest()
+    try: response_url=external_action_url(f"api/quotation-response/{raw_token}")
+    except RuntimeError as exc: raise HTTPException(status_code=503,detail=str(exc)) from exc
     token=QuotationResponseToken(quotation_id=quote.id,token_hash=token_hash,recipient=recipient,expires_at=datetime.combine(quote.expiry_date,datetime.max.time()))
     db.add(token);db.flush()
     try: send_email(db,recipient,payload.subject,payload.message,pdf_bytes(db,quote),f"{quote.quotation_number}.pdf",response_url)

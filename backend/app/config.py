@@ -1,4 +1,6 @@
 import os
+import ipaddress
+from urllib.parse import urlparse
 from pathlib import Path
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -28,11 +30,93 @@ def business_today():
 
 
 def public_api_url() -> str:
-    return os.getenv("PUBLIC_API_URL", "http://localhost:8000").rstrip("/")
+    """Return the browser-facing backend origin."""
+    default = "http://localhost:8000" if APP_ENV in {"development", "test"} else ""
+    return os.getenv("PUBLIC_API_URL", default).strip().rstrip("/")
+
+
+def public_app_url() -> str:
+    """Return the configured origin used in client-facing action links.
+
+    Local development deliberately defaults to the backend because the secure
+    design-review and quotation-response pages are served by FastAPI. Deployed
+    environments must explicitly provide their public HTTPS application URL.
+    """
+    default = "http://localhost:8000" if APP_ENV in {"development", "test"} else ""
+    return os.getenv("PUBLIC_APP_URL", default).strip().rstrip("/")
+
+
+def is_public_https_origin(value: str) -> bool:
+    if not value:
+        return False
+    try:
+        parsed = urlparse(value)
+        hostname = (parsed.hostname or "").strip().lower().rstrip(".")
+    except ValueError:
+        return False
+    if (
+        parsed.scheme != "https"
+        or not hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or parsed.path not in {"", "/"}
+        or hostname == "localhost"
+        or hostname.endswith(".localhost")
+        or hostname.endswith(".local")
+        or hostname.endswith(".internal")
+        or hostname.endswith(".test")
+        or hostname.endswith(".example")
+        or hostname.endswith(".invalid")
+        or hostname.endswith(".trycloudflare.com")
+        or hostname.endswith(".ngrok-free.app")
+        or hostname.endswith(".ngrok.io")
+        or hostname.endswith(".loca.lt")
+    ):
+        return False
+    try:
+        address = ipaddress.ip_address(hostname)
+    except ValueError:
+        return True
+    return not (
+        address.is_loopback
+        or address.is_private
+        or address.is_link_local
+        or address.is_unspecified
+        or address.is_reserved
+    )
+
+
+def is_local_development_origin(value: str) -> bool:
+    try:
+        parsed = urlparse(value)
+    except ValueError:
+        return False
+    return (
+        parsed.scheme == "http"
+        and (parsed.hostname or "").lower() in {"localhost", "127.0.0.1", "::1"}
+        and not parsed.username
+        and not parsed.password
+        and not parsed.query
+        and not parsed.fragment
+        and parsed.path in {"", "/"}
+    )
+
+
+def external_action_url(path: str) -> str:
+    """Build a client action link from the single configured application URL."""
+    base = public_app_url()
+    valid_local = APP_ENV in {"development", "test"} and is_local_development_origin(base)
+    if not (is_public_https_origin(base) or valid_local):
+        raise RuntimeError(
+            "Configure PUBLIC_APP_URL with the application origin used by client action emails"
+        )
+    return f"{base}/{path.lstrip('/')}"
 
 
 def cors_allowed_origins() -> list[str]:
-    raw = os.getenv("CORS_ALLOWED_ORIGINS", "http://localhost:5173")
+    raw = os.getenv("CORS_ALLOWED_ORIGINS", "")
     return [origin.strip() for origin in raw.split(",") if origin.strip()]
 
 
@@ -66,12 +150,14 @@ def use_startup_schema_compatibility() -> bool:
 def validate_deployment_configuration() -> None:
     if APP_ENV not in {"staging", "production"}:
         return
-    required = ["DATABASE_URL", "SECRET_KEY", "SETTINGS_ENCRYPTION_KEY", "PUBLIC_API_URL", "CORS_ALLOWED_ORIGINS"]
+    required = ["DATABASE_URL", "SECRET_KEY", "SETTINGS_ENCRYPTION_KEY", "PUBLIC_API_URL", "PUBLIC_APP_URL", "CORS_ALLOWED_ORIGINS"]
     missing = [name for name in required if not os.getenv(name, "").strip()]
     if missing:
         raise RuntimeError(f"Missing required {APP_ENV} configuration: {', '.join(missing)}")
     database_url = os.getenv("DATABASE_URL", "")
     if not database_url.startswith(("postgresql://", "postgresql+psycopg2://")):
         raise RuntimeError(f"DATABASE_URL must use PostgreSQL in {APP_ENV}")
-    if "localhost" in public_api_url() or not public_api_url().startswith("https://"):
+    if not is_public_https_origin(public_api_url()):
         raise RuntimeError(f"PUBLIC_API_URL must be a public HTTPS URL in {APP_ENV}")
+    if not is_public_https_origin(public_app_url()):
+        raise RuntimeError(f"PUBLIC_APP_URL must be a public HTTPS URL in {APP_ENV}")

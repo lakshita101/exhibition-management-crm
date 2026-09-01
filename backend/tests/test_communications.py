@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -10,7 +11,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.database import Base
-from app.models import Client, OutboundCommunication, Role, User
+from app.models import BusinessDocument, Client, DocumentVersion, OutboundCommunication, Role, User
 from app.routers import communications
 
 
@@ -153,6 +154,39 @@ class ClientBoundRecipientTests(unittest.TestCase):
             for row in rows: communications.send_email(self.db, row)
         self.assertEqual([row.recipient_address for row in rows], ["alpha@example.com", "beta@example.org"])
         self.assertEqual([message["To"] for message in sent], ["alpha@example.com", "beta@example.org"])
+
+    def test_uploaded_file_is_a_real_email_attachment_not_a_local_link(self):
+        row = self._create(self.clients[0], "Email")
+        document = BusinessDocument(name="Client brief", document_type="Agreement", uploaded_by=self.user.id)
+        self.db.add(document); self.db.flush()
+        document.document_code = f"DOC-{document.id:06d}"
+        document.current_version = 1
+        with tempfile.TemporaryDirectory() as directory:
+            filename = "client-brief.pdf"
+            content = b"%PDF-1.4\nclient brief\n%%EOF"
+            path = os.path.join(directory, "stored.pdf")
+            with open(path, "wb") as handle: handle.write(content)
+            self.db.add(DocumentVersion(document_id=document.id, version_number=1, original_name=filename,
+                stored_name="stored.pdf", content_type="application/pdf", extension=".pdf",
+                size_bytes=len(content), uploaded_by=self.user.id))
+            row.document_id = document.id; self.db.commit()
+            sent = []
+            class FakeSmtp:
+                def __init__(self, *_args, **_kwargs): pass
+                def __enter__(self): return self
+                def __exit__(self, *_args): return False
+                def starttls(self): pass
+                def login(self, *_args): pass
+                def send_message(self, message): sent.append(message)
+            with patch.object(communications, "DOCUMENT_STORAGE", __import__("pathlib").Path(directory)), \
+                 patch.object(communications, "smtp_settings", return_value={"host":"smtp.example.test","port":587,"username":None,"password":None,"sender":"crm@example.test","use_tls":False,"use_ssl":False}), \
+                 patch.object(communications.smtplib, "SMTP", FakeSmtp):
+                communications.send_email(self.db, row)
+            attachments = list(sent[0].iter_attachments())
+            self.assertEqual(len(attachments), 1)
+            self.assertEqual(attachments[0].get_filename(), filename)
+            self.assertEqual(attachments[0].get_payload(decode=True), content)
+            self.assertNotIn("localhost", sent[0].get_body().get_content())
 
     def test_two_clients_use_their_saved_numbers_in_meta_payloads(self):
         rows = [self._create(client, "WhatsApp") for client in self.clients]

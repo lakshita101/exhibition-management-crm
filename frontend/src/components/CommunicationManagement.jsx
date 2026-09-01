@@ -5,25 +5,25 @@ import SecureFilePreview from './SecureFilePreview';
 import './CommunicationManagement.css';
 
 const API='/api/communications';
-const blank=()=>({channel:'Email',message_type:'Quotation',client_id:'',recipient_name:'',recipient_address:'',subject:'',body:'',related_module:'',related_record_id:'',document_id:'',scheduled_at:'',meeting_start_at:'',meeting_end_at:'',send_now:true});
+const blank=()=>({channel:'Email',message_type:'Quotation',client_id:'',recipient_name:'',recipient_address:'',subject:'',body:'',related_module:'',related_record_id:'',attachment:null,scheduled_at:'',meeting_start_at:'',meeting_end_at:'',send_now:true});
 const stamp=value=>value?new Date(`${value}Z`).toLocaleString():'—';
 const errorDetail=e=>{const detail=e.response?.data?.detail;return Array.isArray(detail)?detail.map(x=>x.msg.replace(/^Value error,\s*/,'')).join(' · '):detail||e.message||'Request failed.'};
 
 export default function CommunicationManagement(){
-  const [rows,setRows]=useState([]),[options,setOptions]=useState({types:{Email:[],WhatsApp:[]},statuses:[],clients:[],documents:[],message_templates:[],whatsapp_available:false});
+  const [rows,setRows]=useState([]),[options,setOptions]=useState({types:{Email:[],WhatsApp:[]},statuses:[],clients:[],message_templates:[],whatsapp_available:false});
   const [filters,setFilters]=useState({channel:'',status:''}),[form,setForm]=useState(blank()),[show,setShow]=useState(false),[preview,setPreview]=useState(null);
   const [message,setMessage]=useState(''),[error,setError]=useState(''),[modalError,setModalError]=useState(''),[saving,setSaving]=useState(false);
   const config=useCallback(()=>({headers:{Authorization:`Bearer ${localStorage.getItem('token')||sessionStorage.getItem('token')}`}}),[]);
   const load=useCallback(async()=>{try{const fresh=Date.now();const [list,opts]=await Promise.all([axios.get(API,{...config(),params:{channel:filters.channel||undefined,status:filters.status||undefined,_t:fresh}}),axios.get(`${API}/options`,{...config(),params:{_t:fresh}})]);setRows(list.data);setOptions(opts.data);setError('')}catch(e){setError(errorDetail(e))}},[config,filters]);
   useEffect(()=>{const first=setTimeout(load,0),timer=setInterval(load,3000);return()=>{clearTimeout(first);clearInterval(timer)}},[load]);
 
-  const selectedDocument=useMemo(()=>options.documents?.find(x=>x.id===Number(form.document_id)),[options.documents,form.document_id]);
+  const canPreviewAttachment=useMemo(()=>form.attachment&&(['application/pdf','image/jpeg','image/png'].includes(form.attachment.type)||/\.(pdf|jpe?g|png)$/i.test(form.attachment.name)),[form.attachment]);
 
   const selectClient=id=>{const client=options.clients.find(x=>x.id===Number(id));setForm(current=>({...current,client_id:id,recipient_name:client?.name||'',recipient_address:current.channel==='Email'?client?.email||'':client?.phone||''}))};
   const changeChannel=channel=>{const client=options.clients.find(x=>x.id===Number(form.client_id));setForm(current=>({...current,channel,message_type:options.types[channel]?.[0]||'',recipient_address:channel==='Email'?client?.email||'':client?.phone||'',subject:channel==='Email'?current.subject:''}));setModalError('')};
-  const openDocument=()=>selectedDocument&&setPreview({url:selectedDocument.preview_url,name:selectedDocument.filename||selectedDocument.name,content_type:selectedDocument.content_type,category:'Communication attachment'});
+  const openDocument=()=>form.attachment&&setPreview({localFile:form.attachment,name:form.attachment.name,content_type:form.attachment.type,category:'Communication attachment'});
 
-  const save=async event=>{event.preventDefault();setSaving(true);setModalError('');try{const payload={...form,client_id:form.client_id?Number(form.client_id):null,related_record_id:form.related_record_id?Number(form.related_record_id):null,document_id:form.document_id?Number(form.document_id):null,scheduled_at:form.scheduled_at?new Date(form.scheduled_at).toISOString():null,meeting_start_at:form.meeting_start_at?new Date(form.meeting_start_at).toISOString():null,meeting_end_at:form.meeting_end_at?new Date(form.meeting_end_at).toISOString():null};const {data}=await axios.post(API,payload,config());setMessage(`${data.communication_id} ${data.status.toLowerCase()}.`);setError('');setShow(false);setForm(blank());await load()}catch(e){setModalError(errorDetail(e))}finally{setSaving(false)}};
+  const save=async event=>{event.preventDefault();setSaving(true);setModalError('');try{const {attachment,...values}=form;const payload={...values,client_id:form.client_id?Number(form.client_id):null,related_record_id:form.related_record_id?Number(form.related_record_id):null,document_id:null,scheduled_at:form.scheduled_at?new Date(form.scheduled_at).toISOString():null,meeting_start_at:form.meeting_start_at?new Date(form.meeting_start_at).toISOString():null,meeting_end_at:form.meeting_end_at?new Date(form.meeting_end_at).toISOString():null};let response;if(attachment){const multipart=new FormData();multipart.append('payload',JSON.stringify(payload));multipart.append('attachment',attachment);response=await axios.post(`${API}/with-attachment`,multipart,config())}else response=await axios.post(API,payload,config());const {data}=response;setMessage(`${data.communication_id} ${data.status.toLowerCase()}.`);setError('');setShow(false);setForm(blank());await load()}catch(e){setModalError(errorDetail(e))}finally{setSaving(false)}};
   const action=async(row,name)=>{try{await axios.post(`${API}/${row.id}/${name}`,{},config());setMessage(name==='send'?'Communication queued.':'Communication cancelled.');load()}catch(e){setError(errorDetail(e))}};
   const start=()=>{const fresh=blank();fresh.message_type=options.types.Email?.[0]||'Quotation';setForm(fresh);setModalError('');setShow(true)};
 
@@ -43,9 +43,9 @@ export default function CommunicationManagement(){
       {form.channel==='Email'&&<label>Subject *<input required value={form.subject} onChange={e=>setForm({...form,subject:e.target.value})}/></label>}
       <label>Related module<input placeholder="Quotation, Invoice, Lead…" value={form.related_module} onChange={e=>setForm({...form,related_module:e.target.value})}/></label>
       <label>Related record ID<input type="number" min="1" value={form.related_record_id} onChange={e=>setForm({...form,related_record_id:e.target.value})}/></label>
-      <label>Attach PDF, JPG or document<select value={form.document_id} onChange={e=>setForm({...form,document_id:e.target.value})}><option value="">No attachment</option>{options.documents.map(x=><option value={x.id} key={x.id}>{x.code} · {x.name}</option>)}</select></label>
+      <label>Upload document<input type="file" accept=".pdf,.docx,.xlsx,.jpg,.jpeg,.png,.zip" onChange={e=>setForm({...form,attachment:e.target.files?.[0]||null})}/><small>Select a file directly from your device.</small></label>
       <label>Schedule date and time<input type="datetime-local" min={new Date().toISOString().slice(0,16)} value={form.scheduled_at} onChange={e=>setForm({...form,scheduled_at:e.target.value,send_now:!e.target.value})}/></label>
-      {selectedDocument&&<div className="attachment-preview wide"><FileText/><span><strong>{selectedDocument.filename||selectedDocument.name}</strong><small>{selectedDocument.content_type}</small></span>{selectedDocument.can_preview&&<button type="button" onClick={openDocument}><Eye/> Preview</button>}<button type="button" onClick={()=>setForm({...form,document_id:''})}>Remove</button></div>}
+      {form.attachment&&<div className="attachment-preview wide"><FileText/><span><strong>{form.attachment.name}</strong><small>{form.attachment.type||'Document'} · {Math.max(1,Math.round(form.attachment.size/1024))} KB</small></span>{canPreviewAttachment&&<button type="button" onClick={openDocument}><Eye/> Preview</button>}<button type="button" onClick={()=>setForm({...form,attachment:null})}>Remove</button></div>}
       <label className="wide">Message *<textarea required value={form.body} onChange={e=>setForm({...form,body:e.target.value})}/></label>
     </div><footer><button type="button" onClick={()=>setShow(false)}>Cancel</button><button disabled={saving}>{saving?'Saving…':form.scheduled_at?'Schedule message':'Send message'}</button></footer></form></div>}
     {preview&&<SecureFilePreview file={preview} onClose={()=>setPreview(null)}/>}

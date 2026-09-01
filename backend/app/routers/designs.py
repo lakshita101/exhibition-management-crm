@@ -29,7 +29,7 @@ from app.models import (
     DocumentVersion, Exhibition, Lead, LeadActivity, User,
 )
 from app.settings_service import smtp_settings
-from app.config import data_path, public_api_url
+from app.config import data_path, external_action_url
 from app.config import business_today
 router = APIRouter(prefix="/api/designs", tags=["Design Team"])
 public_router = APIRouter(prefix="/api/design-review", tags=["Design Client Review"])
@@ -637,8 +637,10 @@ def send_client(request_id:int,background_tasks:BackgroundTasks,user:User=Depend
         token_hash=hashlib.sha256(raw_token.encode()).hexdigest(),recipient=row.client.email,
         expires_at=datetime.utcnow()+timedelta(days=7))
     db.add(token)
-    public_base=public_api_url()
-    review_url=f"{public_base}/api/design-review/{raw_token}"
+    try:
+        review_url=external_action_url(f"api/design-review/{raw_token}")
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc)) from exc
     version.status="Client Reviewing";add_stage(db,row,"Client Review",user,notes=f"Version {version.version_number} sent for client review")
     row.client.workflow_stage="Client Review"
     if row.lead:

@@ -11,18 +11,19 @@ from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, EmailStr, TypeAdapter, model_validator
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.config import is_public_https_origin
 from app.dependencies import get_current_user, require_role
 from app.models import (BusinessDocument, Client, CommunicationDeliveryLog,
-                        DocumentVersion, Invoice, OutboundCommunication, SecureDocumentLink, SystemTemplate, User)
+                        DocumentAuditLog, DocumentVersion, Invoice, OutboundCommunication, SecureDocumentLink, SystemTemplate, User)
+from app.routers.documents import STORAGE as DOCUMENT_STORAGE, store_file
 from app.settings_service import smtp_settings, whatsapp_settings
-from app.config import data_path, public_api_url
 
 router = APIRouter(prefix="/api/communications", tags=["Communication Management"])
 public_router = APIRouter(prefix="/api/shared-documents", tags=["Secure Document Sharing"])
@@ -31,7 +32,6 @@ EMAIL_TYPES = ["Quotation", "Invoice", "Follow-up Reminder", "Payment Reminder",
 WHATSAPP_TYPES = ["Booking Confirmation", "Payment Reminder", "Exhibition Update", "Document Link", "Customer Support"]
 STATUSES = ["Draft", "Scheduled", "Queued", "Sending", "Sent", "Delivered", "Read", "Failed", "Cancelled"]
 FINANCE_TYPES = {"Invoice", "Payment Reminder"}
-DOCUMENT_STORAGE = data_path("document_storage")
 
 
 class MessagePayload(BaseModel):
@@ -122,16 +122,6 @@ def serialize(row):
             "sender": row.sender.name, "created_at": row.created_at}
 
 
-def secure_link(db, document_id, user_id, hours=72):
-    document = db.query(BusinessDocument).filter_by(id=document_id, is_archived=False).first()
-    if not document: raise HTTPException(status_code=404, detail="Document not found")
-    raw = secrets.token_urlsafe(32); digest = hashlib.sha256(raw.encode()).hexdigest()
-    db.add(SecureDocumentLink(token_hash=digest, document_id=document.id, created_by=user_id,
-                              expires_at=datetime.utcnow()+timedelta(hours=hours), max_downloads=5))
-    base = public_api_url()
-    return f"{base}/api/shared-documents/{raw}"
-
-
 def email_pdf_attachment(db, row):
     if row.message_type == "Invoice" and row.related_record_id:
         from app.routers.invoices import simple_pdf
@@ -149,12 +139,30 @@ def email_pdf_attachment(db, row):
     return None, None
 
 
+def uploaded_attachment(db, row):
+    if not row.document_id:
+        return None, None, None
+    document = db.query(BusinessDocument).filter_by(id=row.document_id, is_archived=False).first()
+    version = db.query(DocumentVersion).filter_by(
+        document_id=document.id, version_number=document.current_version
+    ).first() if document else None
+    path = DOCUMENT_STORAGE / (version.stored_name if version else "")
+    if not version or not path.is_file():
+        raise RuntimeError("The communication attachment could not be found")
+    return path.read_bytes(), version.original_name, version.content_type
+
+
 def send_email(db, row):
     config=smtp_settings(db);host=config["host"];sender=config["sender"]
     if not host or not sender: raise RuntimeError("SMTP is not configured")
     message=EmailMessage();message["From"]=sender;message["To"]=row.recipient_address;message["Subject"]=row.subject or row.message_type;message.set_content(row.body)
-    attachment,name=email_pdf_attachment(db,row)
-    if attachment: message.add_attachment(attachment,maintype="application",subtype="pdf",filename=name)
+    attachment,name,content_type=uploaded_attachment(db,row)
+    if attachment:
+        maintype, subtype = (content_type or "application/octet-stream").split("/", 1)
+        message.add_attachment(attachment,maintype=maintype,subtype=subtype,filename=name)
+    else:
+        attachment,name=email_pdf_attachment(db,row)
+        if attachment: message.add_attachment(attachment,maintype="application",subtype="pdf",filename=name)
     if row.message_type=="Meeting Invitation" and row.event_start_at:
         end=row.event_end_at or row.event_start_at+timedelta(hours=1);ics=f"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:{row.communication_code}@globesctive\r\nDTSTART:{row.event_start_at.strftime('%Y%m%dT%H%M%SZ')}\r\nDTEND:{end.strftime('%Y%m%dT%H%M%SZ')}\r\nSUMMARY:{row.subject or 'Meeting'}\r\nDESCRIPTION:{row.body.replace(chr(10),' ')}\r\nEND:VEVENT\r\nEND:VCALENDAR"
         message.add_attachment(ics.encode(),maintype="text",subtype="calendar",filename="meeting.ics")
@@ -243,18 +251,13 @@ def dispatch(db, row):
 def options(user:User=Depends(require_role(ROLES)),db:Session=Depends(get_db)):
     clients=db.query(Client).filter_by(is_archived=False)
     if user.role.name=="Sales Executive":clients=clients.filter(Client.assigned_to==user.id)
-    public_url=os.getenv("PUBLIC_API_URL","")
-    webhook_configured=bool(os.getenv("WHATSAPP_WEBHOOK_VERIFY_TOKEN") and public_url.startswith("https://") and "localhost" not in public_url)
+    public_url=os.getenv("PUBLIC_API_URL","").strip().rstrip("/")
+    webhook_configured=bool(os.getenv("WHATSAPP_WEBHOOK_VERIFY_TOKEN") and is_public_https_origin(public_url))
     whatsapp=whatsapp_settings(db)
     return {"types":allowed_types(user),"statuses":STATUSES,"whatsapp_available":bool(whatsapp["phone_id"] and whatsapp["access_token"]),
             "whatsapp_webhook_configured":webhook_configured,
-            "whatsapp_webhook_url":f"{public_url.rstrip('/')}/api/communications/webhooks/whatsapp" if public_url else None,
+            "whatsapp_webhook_url":f"{public_url}/api/communications/webhooks/whatsapp" if webhook_configured else None,
             "clients":[{"id":x.id,"name":x.company_name,"email":x.email,"phone":x.phone} for x in clients.order_by(Client.company_name).all()],
-            "documents":[{"id":x.id,"name":x.name,"code":x.document_code,
-                          "filename":(v.original_name if (v:=db.query(DocumentVersion).filter_by(document_id=x.id,version_number=x.current_version).first()) else None),
-                          "content_type":v.content_type if v else None,"can_preview":bool(v and v.extension in {".pdf",".jpg",".jpeg",".png"}),
-                          "preview_url":f"{public_api_url()}/api/documents/{x.id}/preview"}
-                         for x in db.query(BusinessDocument).filter_by(is_archived=False).order_by(BusinessDocument.name).all()],
             "message_templates":[{"id":x.id,"name":x.name,"subject":x.subject,"body":x.body}
                                  for x in db.query(SystemTemplate).filter_by(template_type="Message",is_active=True).order_by(SystemTemplate.name).all()]}
 
@@ -275,7 +278,6 @@ def create(payload:MessagePayload,user:User=Depends(require_role(ROLES)),db:Sess
     if user.role.name=="Sales Executive" and client.assigned_to!=user.id:raise HTTPException(status_code=403,detail="Client is not assigned to you")
     recipient_address=client_recipient(db,client,payload.channel)
     body=payload.body
-    if payload.document_id and payload.channel=="Email":body=f"{body}\n\nSecure document link: {secure_link(db,payload.document_id,user.id)}"
     state="Scheduled" if payload.scheduled_at else "Queued" if payload.send_now else "Draft"
     row=OutboundCommunication(channel=payload.channel,message_type=payload.message_type,recipient_name=client.company_name,
         recipient_address=recipient_address,subject=payload.subject,body=body,status=state,related_module=payload.related_module,
@@ -286,6 +288,39 @@ def create(payload:MessagePayload,user:User=Depends(require_role(ROLES)),db:Sess
     db.add(CommunicationDeliveryLog(communication_id=row.id,status="Created"))
     if state!="Draft": db.add(CommunicationDeliveryLog(communication_id=row.id,status=state))
     db.commit();db.refresh(row);return serialize(row)
+
+
+@router.post("/with-attachment", status_code=status.HTTP_201_CREATED)
+async def create_with_attachment(payload: str = Form(...), attachment: UploadFile = File(...),
+                                 user: User = Depends(require_role(ROLES)), db: Session = Depends(get_db)):
+    """Create a communication and its direct desktop attachment atomically."""
+    try:
+        parsed = MessagePayload.model_validate(json.loads(payload))
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="The communication form is invalid") from exc
+    if parsed.document_id:
+        raise HTTPException(status_code=422, detail="Select a new attachment from your device")
+    original, stored, mime, extension, size = await store_file(attachment)
+    try:
+        document_type = "Quotation" if parsed.message_type == "Quotation" else "Invoice" if parsed.message_type == "Invoice" else "Agreement"
+        document = BusinessDocument(
+            name=Path(original).stem, document_type=document_type,
+            description=f"Attachment for {parsed.message_type}",
+            related_module=parsed.related_module or "Client",
+            related_record_id=parsed.related_record_id, client_id=parsed.client_id,
+            uploaded_by=user.id,
+        )
+        db.add(document); db.flush(); document.document_code=f"DOC-{document.id:06d}"
+        db.add(DocumentVersion(document_id=document.id,version_number=1,original_name=original,
+            stored_name=stored,content_type=mime,extension=extension,size_bytes=size,uploaded_by=user.id))
+        db.add(DocumentAuditLog(document_id=document.id,actor_id=user.id,action="uploaded",
+            details=json.dumps({"version":1,"filename":original,"source":"Communication"})))
+        parsed.document_id=document.id
+        return create(parsed,user,db)
+    except Exception:
+        db.rollback()
+        (DOCUMENT_STORAGE / stored).unlink(missing_ok=True)
+        raise
 
 
 @router.post("/{message_id}/send")

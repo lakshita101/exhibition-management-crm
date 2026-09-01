@@ -64,6 +64,7 @@ For a basic local installation, keep:
 
 ```env
 PUBLIC_API_URL=http://localhost:8000
+PUBLIC_APP_URL=http://localhost:8000
 CORS_ALLOWED_ORIGINS=http://localhost:5173
 APP_ENV=development
 APP_DATA_DIR=.
@@ -72,6 +73,14 @@ ACCESS_TOKEN_EXPIRE_MINUTES=60
 ENFORCE_HTTPS=false
 RUN_STARTUP_SCHEMA_COMPATIBILITY=true
 ```
+
+`PUBLIC_APP_URL` is the one source for every client-facing Approve, Reject,
+Request Changes, and Accept link. Keep it at `http://localhost:8000` for local
+email testing on the same computer. In staging or production, set it once to
+the deployed public application origin, such as `https://crm.yourcompany.com`;
+all links then change without code edits. `PUBLIC_API_URL` identifies the
+browser-facing backend and is also `http://localhost:8000` locally. Both values
+must be public HTTPS origins in staging and production.
 
 Staging and production configuration templates are included as `backend/.env.staging.example` and `backend/.env.production.example`. Those environments require PostgreSQL, public HTTPS URLs, separate secrets, durable storage, and `RUN_STARTUP_SCHEMA_COMPATIBILITY=false`. Apply the database migration before starting the API. See [MIGRATIONS.md](MIGRATIONS.md) for the safe migration and cutover procedure.
 
@@ -112,7 +121,8 @@ WHATSAPP_GRAPH_VERSION=v25.0
 WHATSAPP_DEFAULT_COUNTRY_CODE=91
 WHATSAPP_WEBHOOK_VERIFY_TOKEN=replace-with-a-random-secret
 WHATSAPP_APP_SECRET=your-meta-app-secret
-PUBLIC_API_URL=https://crm-api.example.com
+PUBLIC_API_URL=https://api.crm.yourcompany.com
+PUBLIC_APP_URL=https://crm.yourcompany.com
 ```
 
 The identifiers are different:
@@ -129,11 +139,11 @@ The default country code is applied only when a user enters a 10-digit local num
 
 Meta must be able to reach the backend over public HTTPS. `localhost`, a private LAN address, and an HTTP-only URL cannot receive Meta webhooks.
 
-1. Deploy or tunnel the backend to a stable HTTPS address and set `PUBLIC_API_URL` to that origin.
+1. Deploy the backend behind your organization-controlled public HTTPS domain and set `PUBLIC_API_URL` to that API origin. Set `PUBLIC_APP_URL` to the public application origin used in client action emails. Temporary tunnels are not supported for production links or webhooks.
 2. In the Meta app's WhatsApp webhook configuration, use:
 
    ```text
-   Callback URL: https://crm-api.example.com/api/communications/webhooks/whatsapp
+   Callback URL: https://api.crm.yourcompany.com/api/communications/webhooks/whatsapp
    Verify token: the exact WHATSAPP_WEBHOOK_VERIFY_TOKEN value
    ```
 
@@ -248,7 +258,7 @@ cd frontend
 npm run build
 ```
 
-The optimized frontend is written to `frontend/dist`. For production, serve it with HTTPS and route `/api`, `/auth`, `/uploads`, `/branding-files`, and `/client-files` to the backend on the same public origin. Configure `APP_ENV=production`, `PUBLIC_API_URL`, `CORS_ALLOWED_ORIGINS`, a PostgreSQL `DATABASE_URL`, a durable `APP_DATA_DIR`, a separate durable `BACKUP_DIR`, strong `SECRET_KEY` and `SETTINGS_ENCRYPTION_KEY` values, and `INITIAL_ADMIN_PASSWORD` through your deployment secret manager. Localhost values remain confined to development defaults and examples.
+The optimized frontend is written to `frontend/dist`. For production, serve it with HTTPS and route `/api`, `/auth`, `/uploads`, `/branding-files`, and `/client-files` to the backend on the same public origin. Configure `APP_ENV=production`, `PUBLIC_API_URL`, `PUBLIC_APP_URL`, `CORS_ALLOWED_ORIGINS`, a PostgreSQL `DATABASE_URL`, durable uploaded-file and backup storage, strong `SECRET_KEY` and `SETTINGS_ENCRYPTION_KEY` values, and `INITIAL_ADMIN_PASSWORD` through your deployment secret manager. Localhost values remain confined to development configuration.
 
 ## Troubleshooting
 

@@ -274,7 +274,7 @@ Multipart endpoints validate type/size, sanitize names, store under `APP_DATA_DI
 
 Use `backend/.env.example` and `frontend/.env.example` locally; staging/production examples are provided beside them.
 
-Core backend variables: `APP_ENV`, `DATABASE_URL`, `SECRET_KEY`, `SETTINGS_ENCRYPTION_KEY`, `INITIAL_ADMIN_PASSWORD`, `APP_DATA_DIR`, `PUBLIC_API_URL`, `CORS_ALLOWED_ORIGINS`, `APP_TIME_ZONE`, `RUN_STARTUP_SCHEMA_COMPATIBILITY`, access/refresh/reset expiry and rate-limit values, upload limits, SMTP (`SMTP_HOST`, port, username/password/from, TLS/SSL), Meta WhatsApp (`WHATSAPP_PHONE_NUMBER_ID`, access token, Graph version, verify token, default country code), and backup/runtime controls.
+Core backend variables: `APP_ENV`, `DATABASE_URL`, `SECRET_KEY`, `SETTINGS_ENCRYPTION_KEY`, `INITIAL_ADMIN_PASSWORD`, `APP_DATA_DIR`, `PUBLIC_API_URL`, `PUBLIC_APP_URL`, `CORS_ALLOWED_ORIGINS`, `APP_TIME_ZONE`, `RUN_STARTUP_SCHEMA_COMPATIBILITY`, access/refresh/reset expiry and rate-limit values, upload limits, SMTP (`SMTP_HOST`, port, username/password/from, TLS/SSL), Meta WhatsApp (`WHATSAPP_PHONE_NUMBER_ID`, access token, Graph version, verify token, default country code), and backup/runtime controls. `PUBLIC_APP_URL` is the single base origin for client-facing review and acceptance links; development may use `http://localhost:8000`, while staging and production require public HTTPS.
 
 Frontend variables: `VITE_API_BASE_URL` and the environment-appropriate public application URL settings. Production/staging validation rejects missing secrets, non-PostgreSQL databases, localhost public URLs, and unsafe default credentials.
 
