@@ -5,6 +5,7 @@ import mimetypes
 import os
 import tempfile
 from contextlib import contextmanager
+from functools import lru_cache
 from pathlib import Path
 
 from fastapi import HTTPException, Response
@@ -30,8 +31,14 @@ def _key(namespace: str, name: str) -> str:
     return "/".join(x for x in (prefix,namespace.strip("/"),_name(name)) if x)
 
 
-def _client():
-    key_id = os.environ["B2_KEY_ID"].strip()
+@lru_cache(maxsize=4)
+def _configured_client(key_id: str, application_key: str, endpoint: str, region: str):
+    """Reuse the S3 client for identical B2 configuration.
+
+    Creating a boto3 client performs credential/provider setup and connection-pool
+    initialization. Reusing it keeps authenticated previews responsive while the
+    configuration-keyed cache still allows a redeploy with changed credentials.
+    """
     # A Backblaze account ID is 12 characters and works with parts of the
     # native B2 API, but it is not an S3-compatible Application Key ID.  Fail
     # early with an actionable message instead of surfacing B2's opaque
@@ -50,18 +57,11 @@ def _client():
         raise RuntimeError("boto3 is required when FILE_STORAGE_BACKEND=b2") from exc
     from botocore.config import Config
 
-    endpoint = os.environ["B2_ENDPOINT_URL"].strip().rstrip("/")
-    # Backblaze signs S3 requests with the region embedded in its endpoint
-    # (for example s3.eu-central-003.backblazeb2.com). Using AWS's default
-    # region produces signatures B2 cannot validate.
-    endpoint_host = endpoint.split("://", 1)[-1].split("/", 1)[0]
-    inferred_region = endpoint_host.removeprefix("s3.").removesuffix(".backblazeb2.com")
-    region = os.getenv("B2_REGION", "").strip() or inferred_region
     client = boto3.client(
         "s3",
         endpoint_url=endpoint,
         aws_access_key_id=key_id,
-        aws_secret_access_key=os.environ["B2_APPLICATION_KEY"].strip(),
+        aws_secret_access_key=application_key,
         region_name=region,
         config=Config(
             signature_version="s3v4",
@@ -85,6 +85,33 @@ def _client():
 
     client.meta.events.register("before-sign.s3", remove_expect_header)
     return client
+
+
+def _client():
+    key_id = os.environ["B2_KEY_ID"].strip()
+    # A Backblaze account ID is 12 characters and works with parts of the
+    # native B2 API, but it is not an S3-compatible Application Key ID.  Fail
+    # early with an actionable message instead of surfacing B2's opaque
+    # InvalidAccessKeyId response after an upload has started.
+    if len(key_id) == 12:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Backblaze B2 is configured with an Account ID. Set B2_KEY_ID "
+                "to the S3-compatible Application Key ID for this bucket."
+            ),
+        )
+    endpoint = os.environ["B2_ENDPOINT_URL"].strip().rstrip("/")
+    # Backblaze signs S3 requests with the region embedded in its endpoint.
+    endpoint_host = endpoint.split("://", 1)[-1].split("/", 1)[0]
+    inferred_region = endpoint_host.removeprefix("s3.").removesuffix(".backblazeb2.com")
+    region = os.getenv("B2_REGION", "").strip() or inferred_region
+    return _configured_client(
+        key_id,
+        os.environ["B2_APPLICATION_KEY"].strip(),
+        endpoint,
+        region,
+    )
 
 
 def _provider_error(action: str, exc: Exception) -> HTTPException:
@@ -176,8 +203,15 @@ def file_response(namespace, name, content_type=None, filename=None, inline=Fals
         content = read_bytes(namespace, name)
     except FileNotFoundError as exc:
         raise HTTPException(404, "File not found") from exc
-    media = content_type or mimetypes.guess_type(filename or name)[0] or "application/octet-stream"
+    inferred_media = mimetypes.guess_type(filename or name)[0]
+    # Some legacy/migrated rows contain the generic binary MIME type. Prefer
+    # the safe extension-derived type so browsers can render PDFs and images.
+    media = inferred_media if not content_type or content_type == "application/octet-stream" else content_type
+    media = media or "application/octet-stream"
     headers = dict(extra_headers or {})
+    headers.setdefault("Cache-Control", "private, no-store")
+    headers.setdefault("Content-Length", str(len(content)))
+    headers.setdefault("X-Content-Type-Options", "nosniff")
     disposition = "inline" if inline else "attachment"
     if filename:
         safe_filename = Path(filename).name.replace('"', "")

@@ -19,6 +19,8 @@ def test_local_storage_round_trip(monkeypatch, tmp_path):
     )
     assert response.body == b"pdf-data"
     assert response.headers["content-disposition"] == 'inline; filename="Sample.pdf"'
+    assert response.headers["content-length"] == str(len(b"pdf-data"))
+    assert response.headers["cache-control"] == "private, no-store"
 
     storage.delete("documents", "sample.pdf")
     assert not storage.exists("documents", "sample.pdf")
@@ -63,3 +65,16 @@ def test_b2_rejects_account_id_instead_of_application_key_id(monkeypatch):
     assert error.value.status_code == 503
     assert "Account ID" in error.value.detail
     assert "Application Key ID" in error.value.detail
+
+
+def test_file_response_infers_preview_type_for_migrated_generic_mime(monkeypatch, tmp_path):
+    monkeypatch.setattr(storage, "file_storage_backend", lambda: "local")
+    monkeypatch.setattr(storage, "data_path", lambda namespace: tmp_path / namespace)
+    storage.write_bytes("documents", "legacy.pdf", b"%PDF-legacy")
+
+    response = storage.file_response(
+        "documents", "legacy.pdf", "application/octet-stream", "Migrated.pdf", inline=True
+    )
+
+    assert response.media_type == "application/pdf"
+    assert response.body == b"%PDF-legacy"

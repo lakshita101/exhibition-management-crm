@@ -12,6 +12,46 @@ import sys
 from sqlalchemy import MetaData, and_, create_engine, func, inspect, select, text
 
 
+def suspend_foreign_keys(connection):
+    """Temporarily remove target FKs without requiring PostgreSQL superuser rights.
+
+    Managed PostgreSQL services such as Render do not permit changing
+    ``session_replication_role``.  The migration user owns the application
+    schema, so it can remove and recreate its FK constraints transactionally.
+    If copying, verification, or constraint recreation fails, PostgreSQL rolls
+    the entire transaction back and restores the original empty schema.
+    """
+    constraints = connection.execute(text("""
+        SELECT namespace.nspname AS schema_name,
+               relation.relname AS table_name,
+               constraint_record.conname AS constraint_name,
+               pg_get_constraintdef(constraint_record.oid) AS definition
+        FROM pg_constraint AS constraint_record
+        JOIN pg_class AS relation ON relation.oid = constraint_record.conrelid
+        JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+        WHERE constraint_record.contype = 'f'
+          AND namespace.nspname = current_schema()
+        ORDER BY namespace.nspname, relation.relname, constraint_record.conname
+    """)).mappings().all()
+    quote = connection.dialect.identifier_preparer.quote
+    for item in constraints:
+        table_name = f"{quote(item['schema_name'])}.{quote(item['table_name'])}"
+        connection.execute(text(
+            f"ALTER TABLE {table_name} DROP CONSTRAINT {quote(item['constraint_name'])}"
+        ))
+    return [dict(item) for item in constraints]
+
+
+def restore_foreign_keys(connection, constraints):
+    quote = connection.dialect.identifier_preparer.quote
+    for item in constraints:
+        table_name = f"{quote(item['schema_name'])}.{quote(item['table_name'])}"
+        connection.execute(text(
+            f"ALTER TABLE {table_name} ADD CONSTRAINT {quote(item['constraint_name'])} "
+            f"{item['definition']}"
+        ))
+
+
 def verify_foreign_keys(connection, metadata):
     """Fail the transaction if any copied foreign-key value has no parent row."""
     violations = []
@@ -131,10 +171,11 @@ def main():
     with source_engine.connect() as source, target_engine.begin() as target:
         # The live schema contains intentional circular references (for example,
         # bookings <-> quotations/invoices and designs <-> final versions).  A
-        # PostgreSQL owner-level migration session may suppress trigger checks
-        # while all tables are copied.  Integrity is then checked explicitly
-        # below before the transaction can commit.
-        target.execute(text("SET LOCAL session_replication_role = replica"))
+        # Managed PostgreSQL users cannot change session_replication_role.
+        # Remove only FK constraints transactionally, copy all related rows,
+        # verify every relationship explicitly, and restore the constraints
+        # before commit.
+        foreign_keys = suspend_foreign_keys(target)
         for target_table in target_meta.sorted_tables:
             if target_table.name == "alembic_version" or target_table.name not in source_meta.tables:
                 continue
@@ -150,8 +191,8 @@ def main():
                     f"Row-count verification failed for {target_table.name}: "
                     f"source={len(rows)}, target={target_count}"
                 )
-        target.execute(text("SET LOCAL session_replication_role = origin"))
         verify_foreign_keys(target, target_meta)
+        restore_foreign_keys(target, foreign_keys)
         for table in target_meta.sorted_tables:
             if "id" not in table.c or table.name == "alembic_version":
                 continue

@@ -203,5 +203,5 @@ async def upload_attachment(exhibition_id: int, category: str = Query(pattern="^
 @router.get("/{exhibition_id}/attachments/{attachment_id}/download")
 def download_attachment(exhibition_id: int, attachment_id: int, user: User = Depends(require_role(ROLES)), db: Session = Depends(get_db)):
     get_item(db, exhibition_id); row = db.query(ExhibitionAttachment).filter_by(id=attachment_id, exhibition_id=exhibition_id).first()
-    if not row or not (FILES / row.stored_name).exists(): raise HTTPException(status_code=404, detail="File not found")
+    if not row or not exists(STORAGE_NAMESPACE, row.stored_name): raise HTTPException(status_code=404, detail="File not found")
     return file_response(STORAGE_NAMESPACE, row.stored_name, row.content_type, row.original_name)
