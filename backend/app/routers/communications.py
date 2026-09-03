@@ -12,7 +12,6 @@ from email.message import EmailMessage
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
-from fastapi.responses import FileResponse
 from pydantic import BaseModel, EmailStr, TypeAdapter, model_validator
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
@@ -22,8 +21,9 @@ from app.config import is_public_https_origin
 from app.dependencies import get_current_user, require_role
 from app.models import (BusinessDocument, Client, CommunicationDeliveryLog,
                         DocumentAuditLog, DocumentVersion, Invoice, OutboundCommunication, SecureDocumentLink, SystemTemplate, User)
-from app.routers.documents import STORAGE as DOCUMENT_STORAGE, store_file
+from app.routers.documents import STORAGE_NAMESPACE as DOCUMENT_STORAGE, store_file
 from app.settings_service import smtp_settings, whatsapp_settings
+from app.storage import delete as delete_file, exists, file_response, read_bytes
 
 router = APIRouter(prefix="/api/communications", tags=["Communication Management"])
 public_router = APIRouter(prefix="/api/shared-documents", tags=["Secure Document Sharing"])
@@ -146,10 +146,9 @@ def uploaded_attachment(db, row):
     version = db.query(DocumentVersion).filter_by(
         document_id=document.id, version_number=document.current_version
     ).first() if document else None
-    path = DOCUMENT_STORAGE / (version.stored_name if version else "")
-    if not version or not path.is_file():
+    if not version or not exists("document_storage", version.stored_name):
         raise RuntimeError("The communication attachment could not be found")
-    return path.read_bytes(), version.original_name, version.content_type
+    return read_bytes("document_storage", version.stored_name), version.original_name, version.content_type
 
 
 def send_email(db, row):
@@ -176,14 +175,13 @@ def send_email(db, row):
 def upload_whatsapp_media(db,row,phone_id,token,version_name=None):
     document=db.query(BusinessDocument).filter_by(id=row.document_id,is_archived=False).first()
     version=db.query(DocumentVersion).filter_by(document_id=document.id,version_number=document.current_version).first() if document else None
-    path=DOCUMENT_STORAGE/(version.stored_name if version else "")
-    if not version or not path.is_file(): raise RuntimeError("The selected WhatsApp attachment could not be found")
+    if not version or not exists("document_storage",version.stored_name): raise RuntimeError("The selected WhatsApp attachment could not be found")
     boundary=f"----Globesctive{secrets.token_hex(12)}"
     parts=[]
     def field(name,value):
         parts.extend([f"--{boundary}\r\n".encode(),f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode(),str(value).encode(),b"\r\n"])
     field("messaging_product","whatsapp")
-    parts.extend([f"--{boundary}\r\n".encode(),f'Content-Disposition: form-data; name="file"; filename="{version.original_name}"\r\n'.encode(),f"Content-Type: {version.content_type}\r\n\r\n".encode(),path.read_bytes(),b"\r\n",f"--{boundary}--\r\n".encode()])
+    parts.extend([f"--{boundary}\r\n".encode(),f'Content-Disposition: form-data; name="file"; filename="{version.original_name}"\r\n'.encode(),f"Content-Type: {version.content_type}\r\n\r\n".encode(),read_bytes("document_storage",version.stored_name),b"\r\n",f"--{boundary}--\r\n".encode()])
     version_name=version_name or os.getenv("WHATSAPP_GRAPH_VERSION","v25.0")
     request=urllib.request.Request(f"https://graph.facebook.com/{version_name}/{phone_id}/media",data=b"".join(parts),method="POST",headers={"Authorization":f"Bearer {token}","Content-Type":f"multipart/form-data; boundary={boundary}"})
     try:
@@ -319,7 +317,7 @@ async def create_with_attachment(payload: str = Form(...), attachment: UploadFil
         return create(parsed,user,db)
     except Exception:
         db.rollback()
-        (DOCUMENT_STORAGE / stored).unlink(missing_ok=True)
+        delete_file("document_storage",stored)
         raise
 
 
@@ -394,7 +392,7 @@ def shared_document(token:str,db:Session=Depends(get_db)):
     document=db.query(BusinessDocument).filter_by(id=link.document_id,is_archived=False).first()
     version=db.query(DocumentVersion).filter_by(document_id=document.id,version_number=document.current_version).first() if document else None
     if not version:raise HTTPException(status_code=404,detail="Document not found")
-    link.download_count+=1;db.commit();return FileResponse(DOCUMENT_STORAGE/version.stored_name,media_type=version.content_type,filename=version.original_name)
+    link.download_count+=1;db.commit();return file_response("document_storage",version.stored_name,version.content_type,version.original_name)
 
 
 def process_communication_queue(db):

@@ -1,0 +1,65 @@
+from io import BytesIO
+
+import pytest
+from fastapi import HTTPException
+
+from app import storage
+
+
+def test_local_storage_round_trip(monkeypatch, tmp_path):
+    monkeypatch.setattr(storage, "file_storage_backend", lambda: "local")
+    monkeypatch.setattr(storage, "data_path", lambda namespace: tmp_path / namespace)
+
+    storage.write_bytes("documents", "sample.pdf", b"pdf-data", "application/pdf")
+    assert storage.exists("documents", "sample.pdf")
+    assert storage.read_bytes("documents", "sample.pdf") == b"pdf-data"
+
+    response = storage.file_response(
+        "documents", "sample.pdf", "application/pdf", "Sample.pdf", inline=True
+    )
+    assert response.body == b"pdf-data"
+    assert response.headers["content-disposition"] == 'inline; filename="Sample.pdf"'
+
+    storage.delete("documents", "sample.pdf")
+    assert not storage.exists("documents", "sample.pdf")
+
+
+def test_b2_storage_round_trip_uses_private_object_api(monkeypatch):
+    objects = {}
+
+    class FakeClient:
+        def put_object(self, **kwargs):
+            objects[(kwargs["Bucket"], kwargs["Key"])] = kwargs["Body"]
+
+        def get_object(self, **kwargs):
+            return {"Body": BytesIO(objects[(kwargs["Bucket"], kwargs["Key"])])}
+
+        def head_object(self, **kwargs):
+            if (kwargs["Bucket"], kwargs["Key"]) not in objects:
+                raise KeyError(kwargs["Key"])
+
+        def delete_object(self, **kwargs):
+            objects.pop((kwargs["Bucket"], kwargs["Key"]), None)
+
+    monkeypatch.setattr(storage, "file_storage_backend", lambda: "b2")
+    monkeypatch.setattr(storage, "_client", lambda: FakeClient())
+    monkeypatch.setenv("B2_BUCKET_NAME", "private-crm")
+    monkeypatch.setenv("B2_KEY_PREFIX", "crm/test")
+
+    storage.write_bytes("documents", "sample.pdf", b"pdf-data", "application/pdf")
+    assert objects[("private-crm", "crm/test/documents/sample.pdf")] == b"pdf-data"
+    assert storage.exists("documents", "sample.pdf")
+    assert storage.read_bytes("documents", "sample.pdf") == b"pdf-data"
+    storage.delete("documents", "sample.pdf")
+    assert not storage.exists("documents", "sample.pdf")
+
+
+def test_b2_rejects_account_id_instead_of_application_key_id(monkeypatch):
+    monkeypatch.setenv("B2_KEY_ID", "123456789012")
+
+    with pytest.raises(HTTPException) as error:
+        storage._client()
+
+    assert error.value.status_code == 503
+    assert "Account ID" in error.value.detail
+    assert "Application Key ID" in error.value.detail

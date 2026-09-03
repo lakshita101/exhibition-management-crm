@@ -2,6 +2,7 @@ import hashlib
 import json
 import tempfile
 import unittest
+from io import BytesIO
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.database import Base
+from app import storage
 from app.rbac import ROLE_PERMISSIONS
 from app.models import (BusinessDocument, Client, ClientQuotation, DesignRequest,
                         DesignFeedback, DesignReviewToken, DesignTask, DesignVersion, DocumentVersion, Invoice, Lead,
@@ -154,8 +156,11 @@ class DesignReviewTests(unittest.TestCase):
             path = Path(folder) / "design.pdf"
             path.write_bytes(b"%PDF-1.4 test")
             file = SimpleNamespace(content_type="application/pdf", original_name="design.pdf")
-            with patch.dict("os.environ", {"SMTP_HOST":"smtp.test", "SMTP_FROM_EMAIL":"crm@example.com"}, clear=False), patch.object(designs.smtplib, "SMTP", FakeSmtp):
-                designs.send_design_review_email("client@example.com", "Acme", "DESIGN-TEST", 1, "https://crm.test/review/token", file, path)
+            with patch.dict("os.environ", {"SMTP_HOST":"smtp.test", "SMTP_FROM_EMAIL":"crm@example.com"}, clear=False), \
+                 patch.object(storage, "data_path", return_value=Path(folder)), \
+                 patch.object(storage, "file_storage_backend", return_value="local"), \
+                 patch.object(designs.smtplib, "SMTP", FakeSmtp):
+                designs.send_design_review_email("client@example.com", "Acme", "DESIGN-TEST", 1, "https://crm.test/review/token", file, path.name)
         message = FakeSmtp.sent
         self.assertIn("Here’s your design for review", message["Subject"])
         self.assertIn("https://crm.test/review/token", message.get_body(preferencelist=("plain",)).get_content())
@@ -164,7 +169,9 @@ class DesignReviewTests(unittest.TestCase):
     def test_client_review_package_combines_ordered_pdfs_and_images(self):
         from PIL import Image
         from PyPDF2 import PdfReader, PdfWriter
-        with tempfile.TemporaryDirectory() as folder, patch.object(designs, "STORAGE", Path(folder)):
+        with tempfile.TemporaryDirectory() as folder, \
+             patch.object(storage, "data_path", return_value=Path(folder)), \
+             patch.object(storage, "file_storage_backend", return_value="local"):
             sources = [("Floor Plan", ".pdf"), ("3D Render", ".pdf"), ("2D Layout", ".png"), ("Artwork", ".pdf")]
             document_ids = []
             for index, (title, extension) in enumerate(sources, start=1):
@@ -189,7 +196,7 @@ class DesignReviewTests(unittest.TestCase):
             self.db.add(package); self.db.commit()
             combined, combined_path = designs.ensure_client_review_package(self.db, self.request, package, self.designer)
             self.assertEqual(combined.content_type, "application/pdf")
-            self.assertEqual(len(PdfReader(str(combined_path)).pages), 4)
+            self.assertEqual(len(PdfReader(BytesIO(storage.read_bytes("document_storage", combined_path))).pages), 4)
             serialized = designs.serialize_version(self.db, package)
             self.assertEqual(serialized["files"][0]["filename"], "DESIGN-TEST-V2-Client-Review.pdf")
             self.assertEqual({item["filename"] for item in serialized["files"][1:]}, {f"{title}{extension}" for title, extension in sources})
@@ -423,7 +430,10 @@ class DesignReviewTests(unittest.TestCase):
             quote = ClientQuotation(client_id=self.client.id, design_request_id=self.request.id,
                 sales_executive_id=self.sales.id, quotation_number="QT-AUTO-ATTACH", status="Draft")
             self.db.add(quote); self.db.flush()
-            with patch.object(quotations, "DOCUMENT_STORAGE", Path(documents)), patch.object(quotations, "DESIGN_UPLOADS", Path(attachments)):
+            def storage_root(namespace):
+                return Path(documents) if namespace == "document_storage" else Path(attachments)
+            with patch.object(storage, "data_path", side_effect=storage_root), \
+                 patch.object(storage, "file_storage_backend", return_value="local"):
                 quotations.attach_approved_design(self.db, quote, self.request, self.sales)
                 self.db.flush()
             linked = self.db.query(QuotationAttachment).filter_by(quotation_id=quote.id).one()

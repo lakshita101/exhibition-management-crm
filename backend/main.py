@@ -12,8 +12,9 @@ from app.routers import admin, auth, booths, clients, communications, dashboard,
 from app.dependencies import require_role
 from app.rbac import seed_rbac
 from app.security import SecurityMiddleware
-from app.config import (cors_allowed_origins, data_path, initial_admin_password,
-                        use_startup_schema_compatibility, validate_deployment_configuration)
+from app.config import (APP_ENV, BASE_DIR, cors_allowed_origins, data_path, initial_admin_password,
+                        run_in_process_background_worker, serve_frontend, use_startup_schema_compatibility,
+                        validate_deployment_configuration)
 
 reservation_expiry_stop = Event()
 
@@ -106,17 +107,9 @@ def seed_db():
 
 
 def reservation_expiry_loop():
+    from app.background_worker import run_cycle
     while not reservation_expiry_stop.wait(60):
-        db = SessionLocal()
-        try:
-            booths.expire_reservations(db)
-            invoices.sync_overdue(db)
-            notifications.process_scheduled_notifications(db)
-            communications.process_communication_queue(db)
-            reports.process_scheduled_reports(db)
-            governance.process_automatic_backups(db)
-        finally:
-            db.close()
+        run_cycle()
 
 
 @app.on_event("startup")
@@ -126,13 +119,26 @@ def start_reservation_expiry_worker():
         booths.normalize_booking_timestamps(db)
     finally:
         db.close()
-    reservation_expiry_stop.clear()
-    Thread(target=reservation_expiry_loop, name="booth-reservation-expiry", daemon=True).start()
+    if run_in_process_background_worker():
+        reservation_expiry_stop.clear()
+        Thread(target=reservation_expiry_loop, name="crm-local-background-jobs", daemon=True).start()
 
 
 @app.on_event("shutdown")
 def stop_reservation_expiry_worker():
     reservation_expiry_stop.set()
+
+
+@app.get("/health")
+def health_check():
+    """Public platform health probe without exposing internal configuration."""
+    try:
+        from sqlalchemy import text
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+        return {"status": "ok"}
+    except Exception:
+        return JSONResponse(status_code=503, content={"status": "unavailable"})
 
 # Sample protected endpoints
 @app.get("/api/finance/reports", dependencies=[Depends(require_role(["Admin", "Finance"]))])
@@ -142,3 +148,13 @@ def get_finance_reports():
 @app.get("/api/admin/dashboard", dependencies=[Depends(require_role(["Admin"]))])
 def get_admin_dashboard():
     return {"data": "System Settings"}
+
+
+# In production the same web process serves the compiled Vite application.
+# API and public action routes are registered first and therefore keep their
+# existing behavior. Local Vite development remains unchanged.
+frontend_dist = BASE_DIR.parent / "frontend" / "dist"
+if serve_frontend():
+    if not frontend_dist.is_dir():
+        raise RuntimeError("Frontend production build is missing; run npm --prefix frontend run build")
+    app.mount("/", StaticFiles(directory=frontend_dist, html=True), name="frontend")

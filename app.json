@@ -1,0 +1,13 @@
+{
+  "name": "Globesctive CRM",
+  "description": "Globesctive Exhibition CRM",
+  "buildpacks": [
+    {"url": "heroku/nodejs"},
+    {"url": "heroku/python"}
+  ],
+  "formation": {
+    "web": {"quantity": 1, "size": "basic"},
+    "worker": {"quantity": 1, "size": "basic"}
+  },
+  "addons": ["heroku-postgresql:essential-0"]
+}

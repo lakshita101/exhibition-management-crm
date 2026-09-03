@@ -3,7 +3,6 @@ from datetime import date, datetime
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
-from fastapi.responses import FileResponse
 from pydantic import BaseModel, EmailStr, Field, model_validator
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
@@ -14,9 +13,11 @@ from app.document_service import register_external_document
 from app.models import (Booth, BoothBooking, Client, Exhibition, ExhibitionAttachment,
                         ExhibitionExhibitor, ExhibitionRegistration, User)
 from app.config import data_path
+from app.storage import delete as delete_file, exists, file_response, write_bytes
 
 router = APIRouter(prefix="/api/exhibitions", tags=["Exhibition Management"])
 FILES = data_path("exhibition_uploads")
+STORAGE_NAMESPACE = "exhibition_uploads"
 ALLOWED_FILES = {"application/pdf", "image/jpeg", "image/png", "image/webp"}
 ROLES = ["Sales Manager", "Sales Executive"]
 
@@ -156,8 +157,7 @@ def delete_exhibition(exhibition_id: int, manager: User = Depends(require_role([
         raise HTTPException(status_code=409, detail="Exhibitions with bookings cannot be deleted")
     db.query(ExhibitionExhibitor).filter_by(exhibition_id=item.id).delete()
     for row in db.query(ExhibitionAttachment).filter_by(exhibition_id=item.id).all():
-        path = FILES / row.stored_name
-        if path.exists(): path.unlink()
+        delete_file(STORAGE_NAMESPACE, row.stored_name)
         db.delete(row)
     db.delete(item); db.commit()
 
@@ -189,7 +189,7 @@ async def upload_attachment(exhibition_id: int, category: str = Query(pattern="^
     if attachment.content_type not in ALLOWED_FILES: raise HTTPException(status_code=415, detail="Use PDF, JPG, PNG, or WebP files")
     content = await attachment.read()
     if not content or len(content) > 10 * 1024 * 1024: raise HTTPException(status_code=413, detail="File must be between 1 byte and 10 MB")
-    FILES.mkdir(parents=True, exist_ok=True); suffix = Path(attachment.filename or "file").suffix.lower(); stored = f"{item.id}-{uuid.uuid4().hex}{suffix}"; (FILES / stored).write_bytes(content)
+    suffix = Path(attachment.filename or "file").suffix.lower(); stored = f"{item.id}-{uuid.uuid4().hex}{suffix}"; write_bytes(STORAGE_NAMESPACE, stored, content, attachment.content_type)
     row = ExhibitionAttachment(exhibition_id=item.id, uploaded_by=manager.id, category=category, original_name=Path(attachment.filename or "file").name, stored_name=stored, content_type=attachment.content_type, size_bytes=len(content)); db.add(row); db.flush()
     register_external_document(db, source_kind="exhibition_attachment", source_id=row.id,
         source_path=FILES / stored, original_name=row.original_name,
@@ -204,4 +204,4 @@ async def upload_attachment(exhibition_id: int, category: str = Query(pattern="^
 def download_attachment(exhibition_id: int, attachment_id: int, user: User = Depends(require_role(ROLES)), db: Session = Depends(get_db)):
     get_item(db, exhibition_id); row = db.query(ExhibitionAttachment).filter_by(id=attachment_id, exhibition_id=exhibition_id).first()
     if not row or not (FILES / row.stored_name).exists(): raise HTTPException(status_code=404, detail="File not found")
-    return FileResponse(FILES / row.stored_name, media_type=row.content_type, filename=row.original_name)
+    return file_response(STORAGE_NAMESPACE, row.stored_name, row.content_type, row.original_name)

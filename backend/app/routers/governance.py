@@ -29,6 +29,7 @@ from app.models import (
 )
 from app.rbac import effective_permission_codes
 from app.config import data_path, settings_encryption_secret
+from app.storage import delete as delete_file, file_response, write_bytes
 
 router = APIRouter(prefix="/api", tags=["Part 4 Governance"])
 ADMIN = Depends(require_permission("settings.update"))
@@ -328,10 +329,13 @@ def setting_value(db: Session, key: str, default=None):
 
 @router.get("/public/branding")
 def public_branding(db: Session = Depends(get_db)):
+    logo_url = setting_value(db, "branding.logo_url", None)
+    if logo_url and str(logo_url).startswith("/branding-files/"):
+        logo_url = f"/api/public/branding/logo/{Path(str(logo_url)).name}"
     return response({"company_name": setting_value(db, "company.name", "Globesctive CRM"),
                      "company_address": setting_value(db, "company.address", ""),
                      "primary_color": setting_value(db, "branding.primary_color", "#2563eb"),
-                     "logo_url": setting_value(db, "branding.logo_url", None),
+                     "logo_url": logo_url,
                      "enabled_modules": setting_value(db, "modules.enabled", []),
                      "gst_rate": setting_value(db, "tax.gst_rate", 18),
                      "currency": setting_value(db, "finance.currency", "INR"),
@@ -340,7 +344,9 @@ def public_branding(db: Session = Depends(get_db)):
                      "default_page_size": setting_value(db, "preferences.default_page_size", 25)})
 
 
-BRANDING_DIR = data_path("branding_uploads")
+@router.get("/public/branding/logo/{filename}")
+def branding_logo(filename: str):
+    return file_response("branding_uploads", filename, filename=filename, inline=True)
 
 
 @router.post("/admin/branding/logo", dependencies=[Depends(require_role(["Administrator"]))])
@@ -349,16 +355,28 @@ async def upload_branding_logo(request: Request, logo: UploadFile = File(...), c
     if logo.content_type not in allowed: raise HTTPException(415, "Upload a PNG, JPG, WebP or SVG logo")
     content = await logo.read()
     if len(content) > 5 * 1024 * 1024: raise HTTPException(413, "Company logo must be 5 MB or smaller")
-    BRANDING_DIR.mkdir(parents=True, exist_ok=True)
-    for old in BRANDING_DIR.glob("company-logo.*"): old.unlink(missing_ok=True)
-    target = BRANDING_DIR / f"company-logo{allowed[logo.content_type]}"; target.write_bytes(content)
-    value = f"/branding-files/{target.name}"
+    filename = f"company-logo{allowed[logo.content_type]}"
     item = db.query(SystemSetting).filter(SystemSetting.key == "branding.logo_url").first()
     if not item: item = SystemSetting(key="branding.logo_url", category="Logo"); db.add(item)
     old = setting_value(db, "branding.logo_url")
+    # Upload first. Never remove the working logo until B2 has accepted its
+    # replacement; otherwise a transient provider failure leaves branding
+    # broken with no explanation to the administrator.
+    write_bytes("branding_uploads", filename, content, logo.content_type)
+    value = f"/api/public/branding/logo/{filename}"
     item.value_json = json.dumps(value); item.is_sensitive = False; item.updated_by = current_user.id
     record_audit(db, module="Settings", action="Company logo updated", user=current_user, request=request, old_value=old, new_value=value)
-    db.commit(); return response({"logo_url": value}, "Company logo updated")
+    db.commit()
+    old_name = Path(str(old)).name if old else None
+    if old_name and old_name != filename:
+        try:
+            delete_file("branding_uploads", old_name)
+        except HTTPException:
+            # The new logo and database setting are already safely committed.
+            # A stale previous object must not turn a successful upload into a
+            # misleading failure; it can be cleaned up on a later attempt.
+            pass
+    return response({"logo_url": value}, "Company logo updated")
 
 
 @router.get("/admin/settings", dependencies=[Depends(require_role(["Administrator"]))])
@@ -466,6 +484,11 @@ def _backup_database(db: Session, record: BackupRecord) -> None:
 
 
 def process_automatic_backups(db: Session) -> None:
+    # Production PostgreSQL backups are managed by the database platform
+    # (for example Heroku PG Backups). Never create misleading failed local
+    # backup records from the application scheduler.
+    if not DATABASE_URL.startswith("sqlite"):
+        return
     now = datetime.datetime.utcnow()
     schedules = (("Daily Incremental", "daily", datetime.timedelta(days=1)), ("Weekly Full", "weekly", datetime.timedelta(days=7)), ("Monthly Archive", "monthly", datetime.timedelta(days=30)))
     enabled = {"daily", "weekly", "monthly"}

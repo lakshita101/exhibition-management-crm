@@ -1,4 +1,3 @@
-import shutil
 from pathlib import Path
 from uuid import uuid4
 
@@ -8,10 +7,9 @@ from app.models import (
     Booth, BoothAttachment, BusinessDocument, Client, ClientAttachment,
     DocumentAuditLog, DocumentVersion, ExhibitionAttachment, LeadAttachment,
 )
-from app.config import DATA_DIR, data_path
+from app.config import DATA_DIR
+from app.storage import copy, exists
 
-DOCUMENT_STORAGE = data_path("document_storage")
-DOCUMENT_STORAGE.mkdir(parents=True, exist_ok=True)
 SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".jpg", ".jpeg", ".png", ".zip"}
 
 
@@ -30,10 +28,11 @@ def register_external_document(
     if existing:
         return existing
     extension = Path(original_name).suffix.lower() or source_path.suffix.lower()
-    if extension not in SUPPORTED_EXTENSIONS or not source_path.is_file():
+    source_namespace = source_path.parent.name
+    if extension not in SUPPORTED_EXTENSIONS or not exists(source_namespace, source_path.name):
         return None
     stored_name = f"{uuid4().hex}{extension}"
-    shutil.copy2(source_path, DOCUMENT_STORAGE / stored_name)
+    copy(source_namespace, source_path.name, "document_storage", stored_name, content_type)
     document_values = dict(
         name=Path(original_name).stem or original_name,
         document_type=document_type,

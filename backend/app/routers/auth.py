@@ -16,10 +16,10 @@ from app.audit import record_audit
 from app import schemas, utils, dependencies
 from app.settings_service import validate_password
 from app.settings_service import smtp_settings
-from app.config import application_secret, data_path
+from app.config import application_secret
+from app.storage import delete as delete_file, file_response, write_bytes
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
-UPLOADS_DIRECTORY = data_path("uploads")
 
 MAX_CONSECUTIVE_LOGIN_FAILURES = 5
 ACCOUNT_LOCK_DURATION = timedelta(minutes=30)
@@ -68,6 +68,9 @@ def account_locked_error(locked_until: datetime) -> HTTPException:
     )
 
 def serialize_user(user: User) -> schemas.UserResponse:
+    profile_photo = user.profile_photo
+    if profile_photo and profile_photo.startswith("/uploads/"):
+        profile_photo = f"/auth/profile-photos/{Path(profile_photo).name}"
     return schemas.UserResponse(
         id=user.id,
         name=user.name,
@@ -75,7 +78,7 @@ def serialize_user(user: User) -> schemas.UserResponse:
         department=user.department,
         role=user.role.name,
         is_active=user.is_active,
-        profile_photo=user.profile_photo,
+        profile_photo=profile_photo,
     )
 
 @router.post("/login", response_model=schemas.TokenResponse)
@@ -174,17 +177,14 @@ async def upload_profile_photo(
     if len(content) > 5 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Profile photo must be 5 MB or smaller")
 
-    UPLOADS_DIRECTORY.mkdir(parents=True, exist_ok=True)
     suffix = allowed_types[photo.content_type]
     filename = f"profile-{current_user.id}{suffix}"
-    destination = UPLOADS_DIRECTORY / filename
     if current_user.profile_photo:
         previous = Path(current_user.profile_photo).name
-        previous_path = UPLOADS_DIRECTORY / previous
-        if previous_path.exists() and previous_path != destination:
-            previous_path.unlink()
-    destination.write_bytes(content)
-    current_user.profile_photo = f"/uploads/{filename}"
+        if previous != filename:
+            delete_file("uploads", previous)
+    write_bytes("uploads", filename, content, photo.content_type)
+    current_user.profile_photo = f"/auth/profile-photos/{filename}"
     db.commit()
     db.refresh(current_user)
     return serialize_user(current_user)
@@ -195,13 +195,16 @@ def remove_profile_photo(
     db: Session = Depends(get_db),
 ):
     if current_user.profile_photo:
-        photo_path = UPLOADS_DIRECTORY / Path(current_user.profile_photo).name
-        if photo_path.exists():
-            photo_path.unlink()
+        delete_file("uploads", Path(current_user.profile_photo).name)
         current_user.profile_photo = None
         db.commit()
         db.refresh(current_user)
     return serialize_user(current_user)
+
+
+@router.get("/profile-photos/{filename}")
+def profile_photo(filename: str):
+    return file_response("uploads", filename, filename=filename, inline=True)
 
 @router.post("/refresh")
 def refresh_token(body: schemas.RefreshTokenRequest, db: Session = Depends(get_db)):

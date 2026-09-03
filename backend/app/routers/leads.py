@@ -10,7 +10,7 @@ from xml.sax.saxutils import escape
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
@@ -21,6 +21,7 @@ from app.routers.notifications import create_notification
 from app.models import Client, ClientQuotation, DesignRequest, Invoice, Lead, LeadActivity, LeadAttachment, LeadAuditLog, LeadFollowUp, User
 from app.schemas import ActivityCreate, FollowUpComplete, FollowUpCreate, LeadAssignment, LeadCreate, LeadResponse, LeadUpdate
 from app.config import data_path
+from app.storage import delete as delete_file, exists, file_response, write_bytes
 
 router = APIRouter(prefix="/api/leads", tags=["Lead Management"])
 
@@ -35,6 +36,7 @@ STATUS_TRANSITIONS = {
     "Active": {"Contacted", "Follow-up", "Lost"},
 }
 ATTACHMENTS_DIRECTORY = data_path("lead_uploads")
+STORAGE_NAMESPACE = "lead_uploads"
 ALLOWED_ATTACHMENTS = {"application/pdf", "image/jpeg", "image/png", "image/webp", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}
 
 
@@ -424,9 +426,8 @@ def delete_lead(lead_id: int, executive: User = Depends(require_role(["Sales Exe
         return
     attachments = db.query(LeadAttachment).filter(LeadAttachment.lead_id == lead.id).all()
     for attachment in attachments:
-        path = ATTACHMENTS_DIRECTORY / attachment.stored_name
-        if path.exists():
-            path.unlink()
+        if exists(STORAGE_NAMESPACE, attachment.stored_name):
+            delete_file(STORAGE_NAMESPACE, attachment.stored_name)
     db.query(LeadAttachment).filter(LeadAttachment.lead_id == lead.id).delete()
     db.query(LeadFollowUp).filter(LeadFollowUp.lead_id == lead.id).delete()
     db.query(LeadActivity).filter(LeadActivity.lead_id == lead.id).delete()
@@ -488,10 +489,9 @@ async def upload_attachment(lead_id: int, attachment: UploadFile = File(...), ex
     content = await attachment.read()
     if not content or len(content) > 10 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Attachment must be between 1 byte and 10 MB")
-    ATTACHMENTS_DIRECTORY.mkdir(parents=True, exist_ok=True)
     suffix = Path(attachment.filename or "attachment").suffix.lower()
     stored_name = f"{lead.id}-{uuid.uuid4().hex}{suffix}"
-    (ATTACHMENTS_DIRECTORY / stored_name).write_bytes(content)
+    write_bytes(STORAGE_NAMESPACE, stored_name, content, attachment.content_type)
     row = LeadAttachment(lead_id=lead.id, uploaded_by=executive.id, original_name=Path(attachment.filename or "attachment").name, stored_name=stored_name, content_type=attachment.content_type, size_bytes=len(content))
     db.add(row); db.flush()
     register_external_document(db, source_kind="lead_attachment", source_id=row.id,
@@ -506,9 +506,9 @@ async def upload_attachment(lead_id: int, attachment: UploadFile = File(...), ex
 def download_attachment(lead_id: int, attachment_id: int, executive: User = Depends(require_role(["Sales Executive"])), db: Session = Depends(get_db)):
     owned_lead(db, lead_id, executive)
     row = db.query(LeadAttachment).filter(LeadAttachment.id == attachment_id, LeadAttachment.lead_id == lead_id).first()
-    if not row or not (ATTACHMENTS_DIRECTORY / row.stored_name).exists():
+    if not row or not exists(STORAGE_NAMESPACE, row.stored_name):
         raise HTTPException(status_code=404, detail="Attachment not found")
-    return FileResponse(ATTACHMENTS_DIRECTORY / row.stored_name, media_type=row.content_type, filename=row.original_name)
+    return file_response(STORAGE_NAMESPACE, row.stored_name, row.content_type, row.original_name)
 
 
 @router.post("/{lead_id}/activities", status_code=status.HTTP_201_CREATED)

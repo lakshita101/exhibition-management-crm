@@ -15,7 +15,7 @@ from PIL import Image
 from PyPDF2 import PdfReader, PdfWriter
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile, status
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
@@ -31,6 +31,7 @@ from app.models import (
 from app.settings_service import smtp_settings
 from app.config import data_path, external_action_url
 from app.config import business_today
+from app.storage import delete as delete_file, exists, file_response, materialize, read_bytes, write_bytes
 router = APIRouter(prefix="/api/designs", tags=["Design Team"])
 public_router = APIRouter(prefix="/api/design-review", tags=["Design Client Review"])
 STAGES = ["New Request", "Brief Received", "Assigned", "Concept Design", "Internal Review", "Client Review", "Revision", "Client Approval"]
@@ -177,9 +178,8 @@ def design_files(db, version):
         file = db.query(DocumentVersion).filter_by(
             document_id=document_id, version_number=document.current_version if document else 1
         ).first()
-        path = STORAGE / (file.stored_name if file else "")
-        if file and path.is_file():
-            result.append((file, path))
+        if file and exists("document_storage", file.stored_name):
+            result.append((file, file.stored_name))
     if not result:
         raise HTTPException(404, "Design file not found")
     return result
@@ -206,12 +206,12 @@ def _deliverable_label(db, document):
     return next((tag for tag in tags if tag.lower() not in {"design", "combined-client-review"}), document.name)
 
 
-def _pdf_page_source(file, path):
+def _pdf_page_source(file, content):
     if file.extension == ".pdf":
-        return PdfReader(str(path))
+        return PdfReader(BytesIO(content))
     if file.extension not in {".jpg", ".jpeg", ".png"}:
         raise HTTPException(422, f"{file.original_name} cannot be included in client review. Use PDF, JPG or PNG.")
-    image = Image.open(path)
+    image = Image.open(BytesIO(content))
     if image.mode in {"RGBA", "LA", "P"}:
         rgba = image.convert("RGBA")
         background = Image.new("RGB", rgba.size, "white")
@@ -237,9 +237,8 @@ def ensure_client_review_package(db, row, version, user):
             existing_combined = document
         else:
             current = db.query(DocumentVersion).filter_by(document_id=document.id, version_number=document.current_version).first()
-            path = STORAGE / (current.stored_name if current else "")
-            if current and path.is_file():
-                documents.append((document, current, path))
+            if current and exists("document_storage", current.stored_name):
+                documents.append((document, current, current.stored_name))
     if existing_combined:
         source_ids = [document.id for document, _, _ in documents]
         version.document_id = existing_combined.id
@@ -249,14 +248,13 @@ def ensure_client_review_package(db, row, version, user):
         return design_file(db, version)
     documents.sort(key=lambda item: (DELIVERABLE_ORDER.get(_deliverable_label(db, item[0]).strip().lower(), 10), item[0].created_at, item[0].id))
     writer = PdfWriter()
-    for _, current, path in documents:
-        reader = _pdf_page_source(current, path)
+    for _, current, stored_name in documents:
+        reader = _pdf_page_source(current, read_bytes("document_storage", stored_name))
         for page in reader.pages:
             writer.add_page(page)
     stored_name = f"{uuid4().hex}.pdf"
-    target = STORAGE / stored_name
-    with target.open("wb") as stream:
-        writer.write(stream)
+    output = BytesIO(); writer.write(output); payload = output.getvalue()
+    write_bytes("document_storage", stored_name, payload, "application/pdf")
     original_name = f"{row.request_code}-V{version.version_number}-Client-Review.pdf"
     combined = BusinessDocument(
         name=f"{row.request_code} · V{version.version_number} · Combined Client Review",
@@ -268,7 +266,7 @@ def ensure_client_review_package(db, row, version, user):
     combined_file = DocumentVersion(
         document_id=combined.id, version_number=1, original_name=original_name,
         stored_name=stored_name, content_type="application/pdf", extension=".pdf",
-        size_bytes=target.stat().st_size, uploaded_by=user.id,
+        size_bytes=len(payload), uploaded_by=user.id,
     )
     db.add(combined_file)
     db.add(DocumentAuditLog(document_id=combined.id, actor_id=user.id, action="combined_for_client_review",
@@ -278,7 +276,7 @@ def ensure_client_review_package(db, row, version, user):
     version.document_id = combined.id
     version.extra_document_ids = json.dumps(source_ids)
     db.flush()
-    return combined_file, target
+    return combined_file, stored_name
 
 
 def send_design_review_email(recipient, company_name, request_code, version_number, review_url, file, path=None, config=None):
@@ -299,9 +297,9 @@ def send_design_review_email(recipient, company_name, request_code, version_numb
         "The design file is attached for your reference. This secure review link expires in 7 days and can be submitted once."
     )
     attachments = file if isinstance(file, list) else [(file, path)]
-    for attachment, attachment_path in attachments:
+    for attachment, stored_name in attachments:
         maintype, subtype = (attachment.content_type or "application/octet-stream").split("/", 1)
-        message.add_attachment(attachment_path.read_bytes(), maintype=maintype, subtype=subtype, filename=attachment.original_name)
+        message.add_attachment(read_bytes("document_storage", stored_name), maintype=maintype, subtype=subtype, filename=attachment.original_name)
     port = config["port"]
     username, password = config["username"], config["password"]
     use_ssl = config["use_ssl"]
@@ -513,7 +511,7 @@ async def store(upload):
     if len(content)>MAX_BYTES: raise HTTPException(413,"Design files cannot exceed 20 MB")
     valid = (extension==".pdf" and content.startswith(b"%PDF-")) or (extension in {".docx",".xlsx",".zip"} and content.startswith(b"PK")) or (extension in {".jpg",".jpeg"} and content.startswith(b"\xff\xd8\xff")) or (extension==".png" and content.startswith(b"\x89PNG\r\n\x1a\n"))
     if not valid: raise HTTPException(422,"File content does not match its extension")
-    stored=f"{uuid4().hex}{extension}";(STORAGE/stored).write_bytes(content)
+    stored=f"{uuid4().hex}{extension}";write_bytes("document_storage",stored,content,MIME_TYPES[extension])
     return original,stored,MIME_TYPES[extension],extension,len(content)
 
 
@@ -547,9 +545,9 @@ def version_file(version_id:int,download:bool=False,document_id:int|None=None,us
     selected_id=document_id or version.document_id
     if selected_id not in version_document_ids(version): raise HTTPException(404,"Design file not found in this version")
     document=db.query(BusinessDocument).filter_by(id=selected_id).first()
-    file=db.query(DocumentVersion).filter_by(document_id=selected_id,version_number=document.current_version if document else 1).first();path=STORAGE/(file.stored_name if file else "")
-    if not file or not path.is_file(): raise HTTPException(404,"Design file not found")
-    return FileResponse(path,media_type=file.content_type,filename=file.original_name if download else None,content_disposition_type="attachment" if download else "inline")
+    file=db.query(DocumentVersion).filter_by(document_id=selected_id,version_number=document.current_version if document else 1).first()
+    if not file: raise HTTPException(404,"Design file not found")
+    return file_response("document_storage",file.stored_name,file.content_type,file.original_name,inline=not download)
 
 
 @router.delete("/versions/{version_id}")
@@ -568,7 +566,7 @@ def delete_version(version_id:int,user:User=Depends(get_current_user),db:Session
         document=db.query(BusinessDocument).filter_by(id=document_id).first()
         if not document: continue
         file=db.query(DocumentVersion).filter_by(document_id=document.id,version_number=document.current_version).first()
-        documents.append(document);stored_files.append((file,STORAGE/(file.stored_name if file else "")))
+        documents.append(document);stored_files.append(file)
     db.query(DesignReviewToken).filter_by(design_version_id=version.id).delete(synchronize_session=False)
     db.query(DesignFeedback).filter_by(design_version_id=version.id).delete(synchronize_session=False)
     for document in documents:
@@ -579,10 +577,10 @@ def delete_version(version_id:int,user:User=Depends(get_current_user),db:Session
     remaining=db.query(DesignVersion).filter_by(design_request_id=row.id).count()
     row.current_stage="Revision" if remaining else "Assigned";row.status=row.current_stage
     db.add(DesignStageHistory(design_request_id=row.id,stage=row.current_stage,status="Pending",responsible_user_id=user.id,notes=f"Design version {version.version_number} deleted"))
-    record_audit(db,module="Design",action="Design version deleted",user=user,old_value={"request":row.request_code,"version":version.version_number,"files":[file.original_name for file,_ in stored_files if file]})
+    record_audit(db,module="Design",action="Design version deleted",user=user,old_value={"request":row.request_code,"version":version.version_number,"files":[file.original_name for file in stored_files if file]})
     db.commit()
-    for file,path in stored_files:
-        if file and path.is_file(): path.unlink()
+    for file in stored_files:
+        if file: delete_file("document_storage",file.stored_name)
     return serialize(db,row,True)
 
 
@@ -675,9 +673,8 @@ def public_review(raw_token:str,db:Session=Depends(get_db)):
 @public_router.get("/{raw_token}/file")
 def public_review_file(raw_token:str,db:Session=Depends(get_db)):
     _,_,version=get_review(db,raw_token,require_unused=False)
-    file,path=design_file(db,version)
-    return FileResponse(path,media_type=file.content_type,filename=file.original_name,
-        content_disposition_type="inline",headers={"Cache-Control":"private, no-store"})
+    file,stored_name=design_file(db,version)
+    return file_response("document_storage",stored_name,file.content_type,file.original_name,True,{"Cache-Control":"private, no-store"})
 
 
 def complete_public_review(db,raw_token,decision,comments=None):
@@ -850,10 +847,8 @@ async def upload_task_files(request_id:int,task_id:int,attachments:list[UploadFi
 
 @router.get("/tasks/{task_id}/files/{document_id}")
 def task_file(task_id:int,document_id:int,download:bool=False,user:User=Depends(get_current_user),db:Session=Depends(get_db)):
-    _,_,_,current=get_task_file_access(db,task_id,document_id,user);path=STORAGE/current.stored_name
-    if not path.is_file(): raise HTTPException(404,"Task file is missing from storage")
-    return FileResponse(path,media_type=current.content_type,filename=current.original_name,
-        content_disposition_type="attachment" if download else "inline")
+    _,_,_,current=get_task_file_access(db,task_id,document_id,user)
+    return file_response("document_storage",current.stored_name,current.content_type,current.original_name,inline=not download)
 
 
 @router.delete("/{request_id}/tasks/{task_id}/files/{document_id}")
@@ -863,9 +858,8 @@ def delete_task_file(request_id:int,task_id:int,document_id:int,user:User=Depend
     if task.assigned_to!=user.id and role_name(user)!="Administrator": raise HTTPException(403,"Only the assigned designer can remove a task deliverable")
     if row.current_stage not in {"Assigned","Concept Design","Revision"}: raise HTTPException(409,"Task files are locked after Internal Review")
     if task.status in {"Submitted","Completed"}: raise HTTPException(409,"Task files are locked while awaiting review or after acceptance")
-    path=STORAGE/current.stored_name
     db.query(DocumentAuditLog).filter_by(document_id=document.id).delete(synchronize_session=False)
     db.query(DocumentVersion).filter_by(document_id=document.id).delete(synchronize_session=False);db.delete(document)
     task.status="In Progress";task.completed_at=None;db.commit()
-    if path.is_file(): path.unlink()
+    delete_file("document_storage",current.stored_name)
     return serialize(db,row,True)

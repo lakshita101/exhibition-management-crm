@@ -6,7 +6,6 @@ from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
-from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
@@ -20,11 +19,13 @@ from app.models import (Booth, BoothAttachment, BoothAuditLog, BoothBooking, Boo
                         Client, ClientQuotation, Exhibition, Invoice, QuotationLineItem,
                         QuotationStatusHistory, User)
 from app.config import data_path
+from app.storage import delete as delete_file, exists, file_response, write_bytes
 
 router = APIRouter(prefix="/api/booths", tags=["Booth & Stall Management"])
 ROLES = ["Sales Manager", "Sales Executive", "Administrator"]
 MANAGERS = ["Sales Manager", "Administrator"]
 FILES = data_path("booth_uploads")
+STORAGE_NAMESPACE = "booth_uploads"
 CATEGORIES = ["Shell Scheme Booth", "Bare Space Booth", "Premium Booth", "Corner Booth", "Island Booth", "Pavilion Booth", "Outdoor Booth", "Custom Designed Booth"]
 ACTIVE_BOOKING_STATUSES = {"Reserved", "Payment Pending", "Booked", "Confirmed", "Occupied"}
 ALLOWED = {"application/pdf", "image/jpeg", "image/png", "image/webp"}
@@ -395,7 +396,7 @@ async def upload_attachment(booth_id:int,category:str=Query(pattern="^(Booth Ima
     if attachment.content_type not in ALLOWED: raise HTTPException(status_code=415,detail="Use PDF, JPG, PNG, or WebP files")
     content=await attachment.read()
     if not content or len(content)>10*1024*1024: raise HTTPException(status_code=413,detail="File must be between 1 byte and 10 MB")
-    FILES.mkdir(parents=True,exist_ok=True);suffix=Path(attachment.filename or "file").suffix.lower();stored=f"{booth.id}-{uuid.uuid4().hex}{suffix}";(FILES/stored).write_bytes(content)
+    suffix=Path(attachment.filename or "file").suffix.lower();stored=f"{booth.id}-{uuid.uuid4().hex}{suffix}";write_bytes(STORAGE_NAMESPACE,stored,content,attachment.content_type)
     row=BoothAttachment(booth_id=booth.id,exhibition_id=booth.exhibition_id,uploaded_by=user.id,category=category,original_name=Path(attachment.filename or "file").name,stored_name=stored,content_type=attachment.content_type,size_bytes=len(content));db.add(row);db.flush()
     register_external_document(db,source_kind="booth_attachment",source_id=row.id,source_path=FILES/stored,
         original_name=row.original_name,content_type=row.content_type,size_bytes=row.size_bytes,
@@ -407,8 +408,8 @@ async def upload_attachment(booth_id:int,category:str=Query(pattern="^(Booth Ima
 @router.get("/{booth_id}/attachments/{attachment_id}/download")
 def download_attachment(booth_id:int,attachment_id:int,user:User=Depends(require_role(ROLES)),db:Session=Depends(get_db)):
     get_booth(db,booth_id);row=db.query(BoothAttachment).filter_by(id=attachment_id,booth_id=booth_id).first()
-    if not row or not (FILES/row.stored_name).exists(): raise HTTPException(status_code=404,detail="File not found")
-    return FileResponse(FILES/row.stored_name,media_type=row.content_type,filename=row.original_name)
+    if not row or not exists(STORAGE_NAMESPACE,row.stored_name): raise HTTPException(status_code=404,detail="File not found")
+    return file_response(STORAGE_NAMESPACE,row.stored_name,row.content_type,row.original_name)
 
 
 @router.delete("/{booth_id}/attachments/{attachment_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -416,7 +417,7 @@ def delete_attachment(booth_id:int,attachment_id:int,user:User=Depends(require_r
     booth=get_booth(db,booth_id)
     row=db.query(BoothAttachment).filter_by(id=attachment_id,booth_id=booth_id).first()
     if not row: raise HTTPException(status_code=404,detail="Attachment not found")
-    name=row.original_name;category=row.category;path=FILES/row.stored_name
+    name=row.original_name;category=row.category;stored_name=row.stored_name
     archive_external_document(db,"booth_attachment",row.id)
     db.delete(row);audit(db,booth,user,"attachment_removed",{"category":category,"name":name});db.commit()
-    if path.exists(): path.unlink()
+    delete_file(STORAGE_NAMESPACE,stored_name)

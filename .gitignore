@@ -7,6 +7,7 @@ venv/
 # Local application state and credentials
 .env
 *.db
+*.db-journal
 backend/uploads/
 backend/booth_uploads/
 backend/quotation_uploads/
@@ -16,6 +17,7 @@ backend/exhibition_uploads/
 backend/lead_uploads/
 backend/backups/
 backups/
+backend/.background-worker.lock
 Notes.md
 
 # JavaScript

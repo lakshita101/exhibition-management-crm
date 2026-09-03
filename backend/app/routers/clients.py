@@ -4,7 +4,6 @@ from datetime import datetime
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
-from fastapi.responses import FileResponse
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
@@ -18,9 +17,11 @@ from app.models import (BusinessDocument, Client, ClientAttachment, ClientCommun
                         ClientExhibition, ClientQuotation, DesignRequest, DesignVersion, DocumentVersion,
                         Exhibition, Invoice, User)
 from app.config import data_path
+from app.storage import delete as delete_file, exists, file_response, write_bytes
 
 router = APIRouter(prefix="/api/clients", tags=["Client Management"])
 CLIENT_UPLOADS = data_path("client_uploads")
+STORAGE_NAMESPACE = "client_uploads"
 ALLOWED = {"application/pdf", "image/jpeg", "image/png", "image/webp",
            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
 
@@ -260,29 +261,30 @@ async def upload_company_logo(client_id: int, logo: UploadFile = File(...), user
     content = await logo.read()
     if not content or len(content) > 5 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Company logo must be between 1 byte and 5 MB")
-    CLIENT_UPLOADS.mkdir(parents=True, exist_ok=True)
     suffix = Path(logo.filename or "logo").suffix.lower()
     stored = f"logo-{client.id}-{uuid.uuid4().hex}{suffix}"
-    (CLIENT_UPLOADS / stored).write_bytes(content)
+    write_bytes(STORAGE_NAMESPACE, stored, content, logo.content_type)
     previous = client.company_logo
     client.company_logo = stored
     db.add(ClientCommunication(client_id=client.id, actor_id=user.id, communication_type="Profile Update", summary="Company logo updated"))
     db.commit()
     if previous and previous.startswith(f"logo-{client.id}-"):
-        previous_path = CLIENT_UPLOADS / previous
-        if previous_path.exists():
-            previous_path.unlink()
+        try:
+            delete_file(STORAGE_NAMESPACE, previous)
+        except HTTPException:
+            # Preserve the successful replacement if cleanup of the old B2
+            # object is temporarily unavailable.
+            pass
     return {"company_logo": f"/api/clients/{client.id}/logo"}
 
 
 @router.get("/{client_id}/logo")
 def get_company_logo(client_id: int, user: User = Depends(require_role(["Sales Executive", "Sales Manager"])), db: Session = Depends(get_db)):
     client = get_owned(db, client_id, user)
-    path = CLIENT_UPLOADS / (client.company_logo or "")
-    if not client.company_logo or not path.exists():
+    if not client.company_logo or not exists(STORAGE_NAMESPACE, client.company_logo):
         raise HTTPException(status_code=404, detail="Company logo not found")
-    content_type = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}.get(path.suffix.lower(), "application/octet-stream")
-    return FileResponse(path, media_type=content_type)
+    content_type = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}.get(Path(client.company_logo).suffix.lower(), "application/octet-stream")
+    return file_response(STORAGE_NAMESPACE, client.company_logo, content_type, inline=True)
 
 
 @router.post("/{client_id}/archive")
@@ -331,7 +333,7 @@ async def upload_attachment(client_id: int, category: str = Query(pattern="^(Agr
     if attachment.content_type not in ALLOWED: raise HTTPException(status_code=415, detail="Use PDF, JPG, PNG, WebP, or DOCX files")
     content = await attachment.read()
     if not content or len(content) > 10 * 1024 * 1024: raise HTTPException(status_code=413, detail="File must be between 1 byte and 10 MB")
-    CLIENT_UPLOADS.mkdir(parents=True, exist_ok=True); suffix = Path(attachment.filename or "file").suffix.lower(); stored = f"{client.id}-{uuid.uuid4().hex}{suffix}"; (CLIENT_UPLOADS / stored).write_bytes(content)
+    suffix = Path(attachment.filename or "file").suffix.lower(); stored = f"{client.id}-{uuid.uuid4().hex}{suffix}"; write_bytes(STORAGE_NAMESPACE, stored, content, attachment.content_type)
     row = ClientAttachment(client_id=client.id, uploaded_by=user.id, category=category, original_name=Path(attachment.filename or "file").name, stored_name=stored, content_type=attachment.content_type, size_bytes=len(content)); db.add(row); db.flush()
     register_external_document(db, source_kind="client_attachment", source_id=row.id,
         source_path=CLIENT_UPLOADS / stored, original_name=row.original_name,
@@ -345,5 +347,5 @@ async def upload_attachment(client_id: int, category: str = Query(pattern="^(Agr
 @router.get("/{client_id}/attachments/{attachment_id}/download")
 def download_attachment(client_id: int, attachment_id: int, user: User = Depends(require_role(["Sales Executive", "Sales Manager"])), db: Session = Depends(get_db)):
     get_owned(db, client_id, user); row = db.query(ClientAttachment).filter_by(id=attachment_id, client_id=client_id).first()
-    if not row or not (CLIENT_UPLOADS / row.stored_name).exists(): raise HTTPException(status_code=404, detail="File not found")
-    return FileResponse(CLIENT_UPLOADS / row.stored_name, media_type=row.content_type, filename=row.original_name)
+    if not row or not exists(STORAGE_NAMESPACE, row.stored_name): raise HTTPException(status_code=404, detail="File not found")
+    return file_response(STORAGE_NAMESPACE, row.stored_name, row.content_type, row.original_name)

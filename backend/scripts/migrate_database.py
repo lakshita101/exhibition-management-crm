@@ -43,6 +43,45 @@ def verify_foreign_keys(connection, metadata):
         raise RuntimeError("Foreign-key verification failed: " + "; ".join(violations))
 
 
+def source_foreign_key_violations(connection, source_metadata, target_metadata):
+    """Validate source values against the stricter current production schema."""
+    violations = []
+    for target_table in target_metadata.tables.values():
+        if target_table.name == "alembic_version" or target_table.name not in source_metadata.tables:
+            continue
+        child = source_metadata.tables[target_table.name]
+        for constraint in target_table.foreign_key_constraints:
+            elements = list(constraint.elements)
+            if not elements:
+                continue
+            parent_name = elements[0].column.table.name
+            if parent_name not in source_metadata.tables:
+                continue
+            parent = source_metadata.tables[parent_name]
+            child_columns = [element.parent.name for element in elements]
+            parent_columns = [element.column.name for element in elements]
+            if any(name not in child.c for name in child_columns) or any(name not in parent.c for name in parent_columns):
+                continue
+            child_alias = child.alias("source_child")
+            parent_alias = parent.alias("source_parent")
+            joins = [
+                child_alias.c[child_name] == parent_alias.c[parent_name]
+                for child_name, parent_name in zip(child_columns, parent_columns)
+            ]
+            populated = and_(*[child_alias.c[name].is_not(None) for name in child_columns])
+            missing = parent_alias.c[parent_columns[0]].is_(None)
+            count = connection.execute(
+                select(func.count())
+                .select_from(child_alias.outerjoin(parent_alias, and_(*joins)))
+                .where(populated, missing)
+            ).scalar_one()
+            if count:
+                violations.append(
+                    f"{target_table.name}({', '.join(child_columns)}) -> {parent_name}: {count} orphan row(s)"
+                )
+    return violations
+
+
 def parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", default=os.getenv("SOURCE_DATABASE_URL"))
@@ -81,6 +120,13 @@ def main():
                    check=True, env=migration_env)
     source_meta = MetaData(); source_meta.reflect(bind=source_engine)
     target_meta = MetaData(); target_meta.reflect(bind=target_engine)
+    with source_engine.connect() as source:
+        source_violations = source_foreign_key_violations(source, source_meta, target_meta)
+    if source_violations:
+        raise SystemExit(
+            "Source integrity preflight failed. Reconcile these legacy references in a reviewed "
+            "source backup before production migration: " + "; ".join(source_violations)
+        )
     copied = {}
     with source_engine.connect() as source, target_engine.begin() as target:
         # The live schema contains intentional circular references (for example,

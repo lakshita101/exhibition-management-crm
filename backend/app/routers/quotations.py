@@ -2,7 +2,6 @@ import json
 import hashlib
 import os
 import secrets
-import shutil
 import smtplib
 import uuid
 from datetime import date, datetime
@@ -12,7 +11,7 @@ from io import BytesIO
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, EmailStr, Field, model_validator
 from sqlalchemy.orm import Session
 
@@ -25,6 +24,7 @@ from app.models import (Booth, BoothAuditLog, BoothBooking, BusinessDocument, Cl
 from app.routers.notifications import create_notification, notify_managers
 from app.settings_service import smtp_settings
 from app.config import data_path, external_action_url
+from app.storage import copy as copy_file, delete as delete_file, exists, file_response, write_bytes
 
 router = APIRouter(prefix="/api/quotations", tags=["Quotation Management"])
 public_router = APIRouter(prefix="/api/quotation-response", tags=["Quotation Client Response"])
@@ -244,8 +244,7 @@ def attach_approved_design(db, quote, request, user):
         if not belongs_to_request:
             document = None
         file = db.query(DocumentVersion).filter_by(document_id=document_id, version_number=document.current_version if document else 1).first()
-        source = DOCUMENT_STORAGE / (file.stored_name if file else "")
-        if file and source.is_file(): sources.append((file, source))
+        if file and exists("document_storage", file.stored_name): sources.append(file)
     if not sources:
         raise HTTPException(status_code=409, detail="The approved design file is missing from document storage")
 
@@ -253,17 +252,16 @@ def attach_approved_design(db, quote, request, user):
     # keeps edits recoverable if the approved source file is missing or corrupt.
     old = db.query(QuotationAttachment).filter_by(quotation_id=quote.id).all()
     created = []
-    for file, source in sources:
+    for file in sources:
         suffix = Path(file.original_name).suffix.lower()
         stored = f"approved-design-{quote.id}-{uuid.uuid4().hex}{suffix}"
-        shutil.copy2(source, DESIGN_UPLOADS / stored)
+        copy_file("document_storage", file.stored_name, "quotation_uploads", stored, file.content_type)
         created.append(stored)
         db.add(QuotationAttachment(quotation_id=quote.id, original_name=file.original_name, stored_name=stored,
             content_type=file.content_type, size_bytes=file.size_bytes, uploaded_by=user.id))
     for attachment in old:
         db.delete(attachment)
-        path = DESIGN_UPLOADS / attachment.stored_name
-        if path.is_file() and attachment.stored_name not in created: path.unlink()
+        if attachment.stored_name not in created: delete_file("quotation_uploads", attachment.stored_name)
 
 
 @router.get("/options")
@@ -365,8 +363,7 @@ def delete_quote(quote_id:int,user:User=Depends(require_role(["Sales Executive"]
     db.query(Invoice).filter_by(quotation_id=quote.id).update({Invoice.quotation_id:None},synchronize_session=False)
     db.delete(quote);db.commit()
     for attachment in attachments:
-        path=DESIGN_UPLOADS/attachment.stored_name
-        if path.is_file(): path.unlink()
+        delete_file("quotation_uploads",attachment.stored_name)
 
 
 @router.post("/{quote_id}/attachments",status_code=status.HTTP_201_CREATED)
@@ -378,7 +375,7 @@ async def upload_attachment(quote_id:int,attachment:UploadFile=File(...),user:Us
     if attachment.content_type not in DESIGN_FILE_TYPES: raise HTTPException(415,"Upload a PDF, JPG, PNG, or WebP design")
     content=await attachment.read()
     if not content or len(content)>15*1024*1024: raise HTTPException(413,"Design attachment must be between 1 byte and 15 MB")
-    suffix=Path(attachment.filename or "design.pdf").suffix.lower();stored=f"{uuid.uuid4().hex}{suffix}";(DESIGN_UPLOADS/stored).write_bytes(content)
+    suffix=Path(attachment.filename or "design.pdf").suffix.lower();stored=f"{uuid.uuid4().hex}{suffix}";write_bytes("quotation_uploads",stored,content,attachment.content_type)
     row=QuotationAttachment(quotation_id=quote.id,original_name=Path(attachment.filename or "design").name,stored_name=stored,content_type=attachment.content_type,size_bytes=len(content),uploaded_by=user.id)
     db.add(row);db.commit();db.refresh(row);return {"id":row.id,"name":row.original_name,"content_type":row.content_type,"size_bytes":row.size_bytes}
 
@@ -387,9 +384,7 @@ async def upload_attachment(quote_id:int,attachment:UploadFile=File(...),user:Us
 def attachment_file(quote_id:int,attachment_id:int,download:bool=False,user:User=Depends(require_role(ROLES)),db:Session=Depends(get_db)):
     get_quote(db,quote_id,user);row=db.query(QuotationAttachment).filter_by(id=attachment_id,quotation_id=quote_id).first()
     if not row: raise HTTPException(404,"Quotation design attachment not found")
-    path=DESIGN_UPLOADS/row.stored_name
-    if not path.is_file(): raise HTTPException(404,"Quotation design file is missing")
-    return FileResponse(path,media_type=row.content_type,filename=row.original_name if download else None,content_disposition_type="attachment" if download else "inline")
+    return file_response("quotation_uploads",row.stored_name,row.content_type,row.original_name,inline=not download)
 
 
 @router.post("/{quote_id}/duplicate",status_code=status.HTTP_201_CREATED)

@@ -6,14 +6,13 @@ from pathlib import Path
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
-from fastapi.responses import FileResponse
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import require_role
 from app.models import BusinessDocument, Client, DocumentAuditLog, DocumentVersion, User
-from app.config import data_path
+from app.storage import delete as delete_file, file_response, write_bytes
 
 router = APIRouter(prefix="/api/documents", tags=["Document Management"])
 ROLES = ["Sales Executive", "Sales Manager", "Finance Team", "Design Team", "Administrator", "Managing Director"]
@@ -26,8 +25,7 @@ MIME_TYPES = {
     ".jpeg": "image/jpeg", ".png": "image/png", ".zip": "application/zip",
 }
 FINANCE_TYPES = {"Invoice", "Contract", "Payment Receipt"}
-STORAGE = data_path("document_storage")
-STORAGE.mkdir(parents=True, exist_ok=True)
+STORAGE_NAMESPACE = "document_storage"
 
 
 def max_bytes():
@@ -87,7 +85,7 @@ async def store_file(upload: UploadFile):
     if not content: raise HTTPException(status_code=422, detail="The uploaded file is empty")
     if not validate_content(extension, content): raise HTTPException(status_code=422, detail="File content does not match its extension")
     stored = f"{uuid4().hex}{extension}"
-    (STORAGE / stored).write_bytes(content)
+    write_bytes(STORAGE_NAMESPACE, stored, content, MIME_TYPES[extension])
     return original, stored, MIME_TYPES[extension], extension, len(content)
 
 
@@ -144,7 +142,7 @@ async def upload_document(name: str = Form(...), document_type: str = Form(...),
         if user.role.name == "Sales Executive" and client.assigned_to != user.id: raise HTTPException(status_code=403, detail="Client is not assigned to you")
     original, stored, mime, extension, size = await store_file(attachment)
     clean_name = re.sub(r"\s+", " ", name).strip()
-    if not clean_name: (STORAGE / stored).unlink(missing_ok=True); raise HTTPException(status_code=422, detail="Document name is required")
+    if not clean_name: delete_file(STORAGE_NAMESPACE, stored); raise HTTPException(status_code=422, detail="Document name is required")
     row = BusinessDocument(name=clean_name, document_type=document_type, description=description.strip() or None, tags=tags.strip() or None,
                            related_module=related_module, related_record_id=related_record_id, client_id=client_id, uploaded_by=user.id)
     db.add(row); db.flush(); row.document_code = f"DOC-{row.id:06d}"
@@ -180,14 +178,14 @@ def version_row(db, row, version_id=None):
 @router.get("/{document_id}/download")
 def download(document_id: int, version_id: int | None = Query(None), user: User = Depends(require_role(ROLES)), db: Session = Depends(get_db)):
     row = get_document(db, document_id, user); version = version_row(db, row, version_id); audit(db, row, user, "downloaded", {"version": version.version_number}); db.commit()
-    return FileResponse(STORAGE / version.stored_name, media_type=version.content_type, filename=version.original_name)
+    return file_response(STORAGE_NAMESPACE, version.stored_name, version.content_type, version.original_name)
 
 
 @router.get("/{document_id}/preview")
 def preview(document_id: int, version_id: int | None = Query(None), user: User = Depends(require_role(ROLES)), db: Session = Depends(get_db)):
     row = get_document(db, document_id, user); version = version_row(db, row, version_id)
     if version.extension not in {".pdf", ".jpg", ".jpeg", ".png"}: raise HTTPException(status_code=415, detail="Preview is available for PDF, JPG and PNG files")
-    return FileResponse(STORAGE / version.stored_name, media_type=version.content_type, headers={"Content-Disposition": "inline"})
+    return file_response(STORAGE_NAMESPACE, version.stored_name, version.content_type, version.original_name, inline=True)
 
 
 @router.post("/{document_id}/archive")

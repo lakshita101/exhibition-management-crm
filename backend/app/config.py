@@ -21,6 +21,13 @@ def data_path(name: str) -> Path:
     return DATA_DIR / name
 
 
+def file_storage_backend() -> str:
+    value = os.getenv("FILE_STORAGE_BACKEND", "local").strip().lower()
+    if value not in {"local", "b2"}:
+        raise RuntimeError("FILE_STORAGE_BACKEND must be local or b2")
+    return value
+
+
 def business_today():
     zone_name = os.getenv("APP_TIME_ZONE", "Asia/Kolkata")
     try:
@@ -120,6 +127,27 @@ def cors_allowed_origins() -> list[str]:
     return [origin.strip() for origin in raw.split(",") if origin.strip()]
 
 
+def run_in_process_background_worker() -> bool:
+    """Allow the convenient scheduler thread only for local development.
+
+    Staging and production use the dedicated worker process so web-process
+    scaling cannot execute the same scheduled work more than once.
+    """
+    default = "true" if APP_ENV in {"development", "test"} else "false"
+    return os.getenv("RUN_IN_PROCESS_BACKGROUND_WORKER", default).lower() in {"1", "true", "yes"}
+
+
+def serve_frontend() -> bool:
+    default = "true" if APP_ENV in {"staging", "production"} else "false"
+    return os.getenv("SERVE_FRONTEND", default).lower() in {"1", "true", "yes"}
+
+
+def require_smtp() -> bool:
+    """Require an outbound mail transport in deployed environments by default."""
+    default = "true" if APP_ENV in {"staging", "production"} else "false"
+    return os.getenv("SMTP_REQUIRED", default).lower() in {"1", "true", "yes"}
+
+
 def application_secret() -> str:
     value = os.getenv("SECRET_KEY", DEVELOPMENT_SECRET)
     if APP_ENV == "production" and value == DEVELOPMENT_SECRET:
@@ -161,3 +189,50 @@ def validate_deployment_configuration() -> None:
         raise RuntimeError(f"PUBLIC_API_URL must be a public HTTPS URL in {APP_ENV}")
     if not is_public_https_origin(public_app_url()):
         raise RuntimeError(f"PUBLIC_APP_URL must be a public HTTPS URL in {APP_ENV}")
+    origins = cors_allowed_origins()
+    if not origins or "*" in origins:
+        raise RuntimeError(f"CORS_ALLOWED_ORIGINS must contain explicit HTTPS origins in {APP_ENV}")
+    invalid_origins = [origin for origin in origins if not is_public_https_origin(origin)]
+    if invalid_origins:
+        raise RuntimeError(
+            f"CORS_ALLOWED_ORIGINS contains non-public or non-HTTPS origins in {APP_ENV}: "
+            + ", ".join(invalid_origins)
+        )
+    if run_in_process_background_worker():
+        raise RuntimeError(
+            f"RUN_IN_PROCESS_BACKGROUND_WORKER must be false in {APP_ENV}; use the dedicated worker process"
+        )
+    if file_storage_backend() != "b2":
+        raise RuntimeError(f"FILE_STORAGE_BACKEND must be b2 in {APP_ENV}")
+    storage_missing = [name for name in ("B2_BUCKET_NAME", "B2_ENDPOINT_URL", "B2_KEY_ID", "B2_APPLICATION_KEY") if not os.getenv(name, "").strip()]
+    if storage_missing:
+        raise RuntimeError(f"Missing required B2 file-storage configuration: {', '.join(storage_missing)}")
+    endpoint = os.getenv("B2_ENDPOINT_URL", "").strip()
+    if not endpoint.startswith("https://") or not endpoint.rstrip("/").endswith(".backblazeb2.com"):
+        raise RuntimeError("B2_ENDPOINT_URL must be the bucket region's Backblaze HTTPS S3 endpoint")
+    if os.getenv("POSTGRES_BACKUP_PROVIDER", "").strip().lower() not in {"heroku", "managed", "external"}:
+        raise RuntimeError(
+            f"POSTGRES_BACKUP_PROVIDER must identify the managed PostgreSQL backup provider in {APP_ENV}"
+        )
+    if require_smtp():
+        smtp_missing = [
+            name for name in ("SMTP_HOST", "SMTP_FROM_EMAIL") if not os.getenv(name, "").strip()
+        ]
+        if smtp_missing:
+            raise RuntimeError(
+                f"Missing required outbound-email configuration: {', '.join(smtp_missing)}"
+            )
+        try:
+            smtp_port = int(os.getenv("SMTP_PORT", "587"))
+        except ValueError as exc:
+            raise RuntimeError("SMTP_PORT must be a valid port number") from exc
+        if not 1 <= smtp_port <= 65535:
+            raise RuntimeError("SMTP_PORT must be between 1 and 65535")
+        smtp_tls = os.getenv("SMTP_USE_TLS", "true").lower() in {"1", "true", "yes"}
+        smtp_ssl = os.getenv("SMTP_USE_SSL", "false").lower() in {"1", "true", "yes"}
+        if smtp_tls and smtp_ssl:
+            raise RuntimeError("SMTP_USE_TLS and SMTP_USE_SSL cannot both be enabled")
+        smtp_username = os.getenv("SMTP_USERNAME", "").strip()
+        smtp_password = os.getenv("SMTP_PASSWORD", "").strip()
+        if bool(smtp_username) != bool(smtp_password):
+            raise RuntimeError("SMTP_USERNAME and SMTP_PASSWORD must be configured together")
