@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import require_role
+from app.document_files import resolve_document_version
 from app.models import BusinessDocument, Client, DocumentAuditLog, DocumentVersion, User
 from app.storage import delete as delete_file, file_response, write_bytes
 
@@ -177,13 +178,13 @@ def version_row(db, row, version_id=None):
 
 @router.get("/{document_id}/download")
 def download(document_id: int, version_id: int | None = Query(None), user: User = Depends(require_role(ROLES)), db: Session = Depends(get_db)):
-    row = get_document(db, document_id, user); version = version_row(db, row, version_id); audit(db, row, user, "downloaded", {"version": version.version_number}); db.commit()
+    row = get_document(db, document_id, user); version = resolve_document_version(db, version_row(db, row, version_id)); audit(db, row, user, "downloaded", {"version": version.version_number}); db.commit()
     return file_response(STORAGE_NAMESPACE, version.stored_name, version.content_type, version.original_name)
 
 
 @router.get("/{document_id}/preview")
 def preview(document_id: int, version_id: int | None = Query(None), user: User = Depends(require_role(ROLES)), db: Session = Depends(get_db)):
-    row = get_document(db, document_id, user); version = version_row(db, row, version_id)
+    row = get_document(db, document_id, user); version = resolve_document_version(db, version_row(db, row, version_id)); db.commit()
     if version.extension not in {".pdf", ".jpg", ".jpeg", ".png"}: raise HTTPException(status_code=415, detail="Preview is available for PDF, JPG and PNG files")
     return file_response(STORAGE_NAMESPACE, version.stored_name, version.content_type, version.original_name, inline=True)
 

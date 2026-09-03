@@ -32,6 +32,7 @@ from app.settings_service import smtp_settings
 from app.config import data_path, external_action_url
 from app.config import business_today
 from app.storage import delete as delete_file, exists, file_response, materialize, read_bytes, write_bytes
+from app.document_files import resolve_document_version
 router = APIRouter(prefix="/api/designs", tags=["Design Team"])
 public_router = APIRouter(prefix="/api/design-review", tags=["Design Client Review"])
 STAGES = ["New Request", "Brief Received", "Assigned", "Concept Design", "Internal Review", "Client Review", "Revision", "Client Approval"]
@@ -178,8 +179,12 @@ def design_files(db, version):
         file = db.query(DocumentVersion).filter_by(
             document_id=document_id, version_number=document.current_version if document else 1
         ).first()
-        if file and exists("document_storage", file.stored_name):
-            result.append((file, file.stored_name))
+        if file:
+            try:
+                file = resolve_document_version(db, file)
+                result.append((file, file.stored_name))
+            except HTTPException:
+                continue
     if not result:
         raise HTTPException(404, "Design file not found")
     return result
@@ -237,8 +242,12 @@ def ensure_client_review_package(db, row, version, user):
             existing_combined = document
         else:
             current = db.query(DocumentVersion).filter_by(document_id=document.id, version_number=document.current_version).first()
-            if current and exists("document_storage", current.stored_name):
-                documents.append((document, current, current.stored_name))
+            if current:
+                try:
+                    current = resolve_document_version(db, current)
+                    documents.append((document, current, current.stored_name))
+                except HTTPException:
+                    continue
     if existing_combined:
         source_ids = [document.id for document, _, _ in documents]
         version.document_id = existing_combined.id
@@ -546,7 +555,7 @@ def version_file(version_id:int,download:bool=False,document_id:int|None=None,us
     if selected_id not in version_document_ids(version): raise HTTPException(404,"Design file not found in this version")
     document=db.query(BusinessDocument).filter_by(id=selected_id).first()
     file=db.query(DocumentVersion).filter_by(document_id=selected_id,version_number=document.current_version if document else 1).first()
-    if not file: raise HTTPException(404,"Design file not found")
+    file=resolve_document_version(db,file);db.commit()
     return file_response("document_storage",file.stored_name,file.content_type,file.original_name,inline=not download)
 
 
@@ -848,6 +857,7 @@ async def upload_task_files(request_id:int,task_id:int,attachments:list[UploadFi
 @router.get("/tasks/{task_id}/files/{document_id}")
 def task_file(task_id:int,document_id:int,download:bool=False,user:User=Depends(get_current_user),db:Session=Depends(get_db)):
     _,_,_,current=get_task_file_access(db,task_id,document_id,user)
+    current=resolve_document_version(db,current);db.commit()
     return file_response("document_storage",current.stored_name,current.content_type,current.original_name,inline=not download)
 
 

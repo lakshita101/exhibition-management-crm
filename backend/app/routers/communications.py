@@ -24,6 +24,7 @@ from app.models import (BusinessDocument, Client, CommunicationDeliveryLog,
 from app.routers.documents import STORAGE_NAMESPACE as DOCUMENT_STORAGE, store_file
 from app.settings_service import smtp_settings, whatsapp_settings
 from app.storage import delete as delete_file, exists, file_response, read_bytes
+from app.document_files import resolve_document_version
 
 router = APIRouter(prefix="/api/communications", tags=["Communication Management"])
 public_router = APIRouter(prefix="/api/shared-documents", tags=["Secure Document Sharing"])
@@ -146,8 +147,10 @@ def uploaded_attachment(db, row):
     version = db.query(DocumentVersion).filter_by(
         document_id=document.id, version_number=document.current_version
     ).first() if document else None
-    if not version or not exists("document_storage", version.stored_name):
-        raise RuntimeError("The communication attachment could not be found")
+    try:
+        version = resolve_document_version(db, version)
+    except HTTPException as exc:
+        raise RuntimeError("The communication attachment could not be found") from exc
     return read_bytes("document_storage", version.stored_name), version.original_name, version.content_type
 
 
@@ -175,7 +178,10 @@ def send_email(db, row):
 def upload_whatsapp_media(db,row,phone_id,token,version_name=None):
     document=db.query(BusinessDocument).filter_by(id=row.document_id,is_archived=False).first()
     version=db.query(DocumentVersion).filter_by(document_id=document.id,version_number=document.current_version).first() if document else None
-    if not version or not exists("document_storage",version.stored_name): raise RuntimeError("The selected WhatsApp attachment could not be found")
+    try:
+        version=resolve_document_version(db,version)
+    except HTTPException as exc:
+        raise RuntimeError("The selected WhatsApp attachment could not be found") from exc
     boundary=f"----Globesctive{secrets.token_hex(12)}"
     parts=[]
     def field(name,value):
@@ -391,7 +397,7 @@ def shared_document(token:str,db:Session=Depends(get_db)):
     if not link or link.revoked_at or link.expires_at<datetime.utcnow() or link.download_count>=link.max_downloads:raise HTTPException(status_code=410,detail="This document link is invalid or expired")
     document=db.query(BusinessDocument).filter_by(id=link.document_id,is_archived=False).first()
     version=db.query(DocumentVersion).filter_by(document_id=document.id,version_number=document.current_version).first() if document else None
-    if not version:raise HTTPException(status_code=404,detail="Document not found")
+    version=resolve_document_version(db,version)
     link.download_count+=1;db.commit();return file_response("document_storage",version.stored_name,version.content_type,version.original_name)
 
 

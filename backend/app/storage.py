@@ -206,7 +206,10 @@ def file_response(namespace, name, content_type=None, filename=None, inline=Fals
     inferred_media = mimetypes.guess_type(filename or name)[0]
     # Some legacy/migrated rows contain the generic binary MIME type. Prefer
     # the safe extension-derived type so browsers can render PDFs and images.
-    media = inferred_media if not content_type or content_type == "application/octet-stream" else content_type
+    # The filename is validated application data and is more reliable than
+    # legacy MIME values imported from local storage. This is important for
+    # Safari's inline PDF/image viewer.
+    media = inferred_media or content_type
     media = media or "application/octet-stream"
     headers = dict(extra_headers or {})
     headers.setdefault("Cache-Control", "private, no-store")

@@ -25,6 +25,7 @@ from app.routers.notifications import create_notification, notify_managers
 from app.settings_service import smtp_settings
 from app.config import data_path, external_action_url
 from app.storage import copy as copy_file, delete as delete_file, exists, file_response, write_bytes
+from app.document_files import resolve_document_version
 
 router = APIRouter(prefix="/api/quotations", tags=["Quotation Management"])
 public_router = APIRouter(prefix="/api/quotation-response", tags=["Quotation Client Response"])
@@ -244,7 +245,11 @@ def attach_approved_design(db, quote, request, user):
         if not belongs_to_request:
             document = None
         file = db.query(DocumentVersion).filter_by(document_id=document_id, version_number=document.current_version if document else 1).first()
-        if file and exists("document_storage", file.stored_name): sources.append(file)
+        if file:
+            try:
+                sources.append(resolve_document_version(db, file))
+            except HTTPException:
+                continue
     if not sources:
         raise HTTPException(status_code=409, detail="The approved design file is missing from document storage")
 
