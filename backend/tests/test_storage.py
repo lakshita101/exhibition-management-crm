@@ -50,10 +50,32 @@ def test_production_prefix_uses_the_same_retrieval_logic(monkeypatch):
     assert storage._key("document_storage", "stored.pdf") == "crm/production/document_storage/stored.pdf"
     assert storage._candidate_keys("document_storage", "stored.pdf") == (
         "crm/production/document_storage/stored.pdf",
-        "document_storage/stored.pdf",
+        "crm/document_storage/stored.pdf",
         "crm/production/stored.pdf",
+        "crm/stored.pdf",
+        "document_storage/stored.pdf",
         "stored.pdf",
     )
+
+
+def test_production_prefix_reads_file_uploaded_under_shared_parent_prefix(monkeypatch):
+    objects = {("private-crm", "crm/document_storage/design_versions_test.pdf"): b"%PDF-shared"}
+
+    class FakeClient:
+        def get_object(self, **kwargs):
+            return {"Body": BytesIO(objects[(kwargs["Bucket"], kwargs["Key"])])}
+
+    monkeypatch.setattr(storage, "_client", lambda: FakeClient())
+    monkeypatch.setenv("B2_BUCKET_NAME", "private-crm")
+    monkeypatch.setenv("B2_KEY_PREFIX", "crm/production")
+
+    response = storage.file_response(
+        "document_storage", "design_versions_test.pdf",
+        "application/pdf", "design_versions_test.pdf", inline=True,
+    )
+
+    assert response.body == b"%PDF-shared"
+    assert response.headers["content-disposition"] == 'inline; filename="design_versions_test.pdf"'
 
 
 def test_local_backend_is_rejected(monkeypatch):

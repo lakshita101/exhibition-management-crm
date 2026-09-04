@@ -35,12 +35,14 @@ def _candidate_keys(namespace: str, name: str) -> tuple[str, ...]:
     prefix = os.getenv("B2_KEY_PREFIX", "crm").strip().strip("/")
     namespace = namespace.strip("/")
     filename = _name(name)
-    keys = (
-        _key(namespace, filename),
-        "/".join(x for x in (namespace, filename) if x),
-        "/".join(x for x in (prefix, filename) if x),
-        filename,
-    )
+    # A deployed prefix can be a child of the prefix used by local uploads
+    # (for example ``crm/production`` versus ``crm``). Walk its ancestors so
+    # production can retrieve the exact same B2 object without copying it.
+    prefix_parts = prefix.split("/") if prefix else []
+    prefixes = ["/".join(prefix_parts[:length]) for length in range(len(prefix_parts), 0, -1)]
+    keys = [f"{item}/{namespace}/{filename}" for item in prefixes]
+    keys.extend(f"{item}/{filename}" for item in prefixes)
+    keys.extend((f"{namespace}/{filename}" if namespace else filename, filename))
     return tuple(dict.fromkeys(keys))
 
 
