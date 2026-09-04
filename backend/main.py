@@ -4,7 +4,6 @@ from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 from app.database import Base, apply_compatibility_migrations, engine, SessionLocal
 from app.models import Role, User
 from app.utils import hash_password
@@ -12,12 +11,13 @@ from app.routers import admin, auth, booths, clients, communications, dashboard,
 from app.dependencies import require_role
 from app.rbac import seed_rbac
 from app.security import SecurityMiddleware
-from app.config import (APP_ENV, BASE_DIR, cors_allowed_origins, data_path, initial_admin_password,
+from app.config import (APP_ENV, BASE_DIR, cors_allowed_origins, initial_admin_password,
                         run_in_process_background_worker, serve_frontend, use_startup_schema_compatibility,
-                        validate_deployment_configuration)
+                        validate_deployment_configuration, validate_file_storage_configuration)
 
 reservation_expiry_stop = Event()
 
+validate_file_storage_configuration()
 validate_deployment_configuration()
 # Local/demo databases retain the established automatic bootstrap behavior.
 # Staging and production schemas are advanced explicitly with Alembic.
@@ -27,16 +27,6 @@ if use_startup_schema_compatibility():
 
 app = FastAPI(title="Globesctive CRM API", version="4.0")
 app.add_middleware(SecurityMiddleware)
-uploads_directory = data_path("uploads")
-uploads_directory.mkdir(parents=True, exist_ok=True)
-app.mount("/uploads", StaticFiles(directory=uploads_directory), name="uploads")
-branding_uploads_directory = data_path("branding_uploads")
-branding_uploads_directory.mkdir(parents=True, exist_ok=True)
-app.mount("/branding-files", StaticFiles(directory=branding_uploads_directory), name="branding-files")
-client_uploads_directory = data_path("client_uploads")
-client_uploads_directory.mkdir(parents=True, exist_ok=True)
-app.mount("/client-files", StaticFiles(directory=client_uploads_directory), name="client-files")
-
 # Configure CORS for React integration
 app.add_middleware(
     CORSMiddleware,

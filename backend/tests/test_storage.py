@@ -6,26 +6,6 @@ from fastapi import HTTPException
 from app import storage
 
 
-def test_local_storage_round_trip(monkeypatch, tmp_path):
-    monkeypatch.setattr(storage, "file_storage_backend", lambda: "local")
-    monkeypatch.setattr(storage, "data_path", lambda namespace: tmp_path / namespace)
-
-    storage.write_bytes("documents", "sample.pdf", b"pdf-data", "application/pdf")
-    assert storage.exists("documents", "sample.pdf")
-    assert storage.read_bytes("documents", "sample.pdf") == b"pdf-data"
-
-    response = storage.file_response(
-        "documents", "sample.pdf", "application/pdf", "Sample.pdf", inline=True
-    )
-    assert response.body == b"pdf-data"
-    assert response.headers["content-disposition"] == 'inline; filename="Sample.pdf"'
-    assert response.headers["content-length"] == str(len(b"pdf-data"))
-    assert response.headers["cache-control"] == "private, no-store"
-
-    storage.delete("documents", "sample.pdf")
-    assert not storage.exists("documents", "sample.pdf")
-
-
 def test_b2_storage_round_trip_uses_private_object_api(monkeypatch):
     objects = {}
 
@@ -51,9 +31,36 @@ def test_b2_storage_round_trip_uses_private_object_api(monkeypatch):
     storage.write_bytes("documents", "sample.pdf", b"pdf-data", "application/pdf")
     assert objects[("private-crm", "crm/test/documents/sample.pdf")] == b"pdf-data"
     assert storage.exists("documents", "sample.pdf")
-    assert storage.read_bytes("documents", "sample.pdf") == b"pdf-data"
+    preview = storage.file_response(
+        "documents", "sample.pdf", "application/pdf", "Sample.pdf", inline=True
+    )
+    download = storage.file_response(
+        "documents", "sample.pdf", "application/pdf", "Sample.pdf"
+    )
+    assert preview.body == download.body == b"pdf-data"
+    assert preview.headers["content-disposition"] == 'inline; filename="Sample.pdf"'
+    assert download.headers["content-disposition"] == 'attachment; filename="Sample.pdf"'
     storage.delete("documents", "sample.pdf")
     assert not storage.exists("documents", "sample.pdf")
+
+
+def test_production_prefix_uses_the_same_retrieval_logic(monkeypatch):
+    monkeypatch.setenv("B2_KEY_PREFIX", "crm/production")
+
+    assert storage._key("document_storage", "stored.pdf") == "crm/production/document_storage/stored.pdf"
+    assert storage._candidate_keys("document_storage", "stored.pdf") == (
+        "crm/production/document_storage/stored.pdf",
+        "document_storage/stored.pdf",
+        "crm/production/stored.pdf",
+        "stored.pdf",
+    )
+
+
+def test_local_backend_is_rejected(monkeypatch):
+    monkeypatch.setenv("FILE_STORAGE_BACKEND", "local")
+
+    with pytest.raises(RuntimeError, match="must be b2"):
+        storage.file_storage_backend()
 
 
 @pytest.mark.parametrize(
@@ -105,10 +112,8 @@ def test_b2_rejects_account_id_instead_of_application_key_id(monkeypatch):
     assert "Application Key ID" in error.value.detail
 
 
-def test_file_response_infers_preview_type_for_migrated_generic_mime(monkeypatch, tmp_path):
-    monkeypatch.setattr(storage, "file_storage_backend", lambda: "local")
-    monkeypatch.setattr(storage, "data_path", lambda namespace: tmp_path / namespace)
-    storage.write_bytes("documents", "legacy.pdf", b"%PDF-legacy")
+def test_file_response_infers_preview_type_for_migrated_generic_mime(monkeypatch):
+    monkeypatch.setattr(storage, "read_bytes", lambda namespace, name: b"%PDF-legacy")
 
     response = storage.file_response(
         "documents", "legacy.pdf", "application/octet-stream", "Migrated.pdf", inline=True

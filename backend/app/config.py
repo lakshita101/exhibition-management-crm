@@ -22,10 +22,22 @@ def data_path(name: str) -> Path:
 
 
 def file_storage_backend() -> str:
-    value = os.getenv("FILE_STORAGE_BACKEND", "local").strip().lower()
-    if value not in {"local", "b2"}:
-        raise RuntimeError("FILE_STORAGE_BACKEND must be local or b2")
-    return value
+    value = os.getenv("FILE_STORAGE_BACKEND", "b2").strip().lower()
+    if value != "b2":
+        raise RuntimeError("FILE_STORAGE_BACKEND must be b2; local file storage is not supported")
+    return "b2"
+
+
+def validate_file_storage_configuration() -> None:
+    """Require the shared B2 adapter in every runtime environment."""
+    file_storage_backend()
+    required = ("B2_BUCKET_NAME", "B2_ENDPOINT_URL", "B2_KEY_ID", "B2_APPLICATION_KEY")
+    missing = [name for name in required if not os.getenv(name, "").strip()]
+    if missing:
+        raise RuntimeError("Missing required B2 file-storage configuration: " + ", ".join(missing))
+    endpoint = os.getenv("B2_ENDPOINT_URL", "").strip()
+    if not endpoint.startswith("https://") or not endpoint.rstrip("/").endswith(".backblazeb2.com"):
+        raise RuntimeError("B2_ENDPOINT_URL must be the bucket region's Backblaze HTTPS S3 endpoint")
 
 
 def business_today():
@@ -202,14 +214,7 @@ def validate_deployment_configuration() -> None:
         raise RuntimeError(
             f"RUN_IN_PROCESS_BACKGROUND_WORKER must be false in {APP_ENV}; use the dedicated worker process"
         )
-    if file_storage_backend() != "b2":
-        raise RuntimeError(f"FILE_STORAGE_BACKEND must be b2 in {APP_ENV}")
-    storage_missing = [name for name in ("B2_BUCKET_NAME", "B2_ENDPOINT_URL", "B2_KEY_ID", "B2_APPLICATION_KEY") if not os.getenv(name, "").strip()]
-    if storage_missing:
-        raise RuntimeError(f"Missing required B2 file-storage configuration: {', '.join(storage_missing)}")
-    endpoint = os.getenv("B2_ENDPOINT_URL", "").strip()
-    if not endpoint.startswith("https://") or not endpoint.rstrip("/").endswith(".backblazeb2.com"):
-        raise RuntimeError("B2_ENDPOINT_URL must be the bucket region's Backblaze HTTPS S3 endpoint")
+    validate_file_storage_configuration()
     if os.getenv("POSTGRES_BACKUP_PROVIDER", "").strip().lower() not in {"heroku", "managed", "external"}:
         raise RuntimeError(
             f"POSTGRES_BACKUP_PROVIDER must identify the managed PostgreSQL backup provider in {APP_ENV}"

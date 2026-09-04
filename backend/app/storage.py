@@ -10,7 +10,7 @@ from pathlib import Path
 
 from fastapi import HTTPException, Response
 
-from app.config import data_path, file_storage_backend
+from app.config import file_storage_backend
 
 
 def _name(value: str) -> str:
@@ -18,12 +18,6 @@ def _name(value: str) -> str:
     if not result or result in {".", ".."}:
         raise ValueError("Invalid stored file name")
     return result
-
-
-def local_path(namespace: str, name: str) -> Path:
-    root = data_path(namespace)
-    root.mkdir(parents=True, exist_ok=True)
-    return root / _name(name)
 
 
 def _key(namespace: str, name: str) -> str:
@@ -165,9 +159,7 @@ def _provider_error(action: str, exc: Exception) -> HTTPException:
 
 
 def write_bytes(namespace: str, name: str, content: bytes, content_type: str | None = None) -> None:
-    if file_storage_backend() == "local":
-        local_path(namespace, name).write_bytes(content)
-        return
+    file_storage_backend()
     args = {"Bucket": os.environ["B2_BUCKET_NAME"], "Key": _key(namespace, name), "Body": content}
     if content_type:
         args["ContentType"] = content_type
@@ -178,8 +170,7 @@ def write_bytes(namespace: str, name: str, content: bytes, content_type: str | N
 
 
 def read_bytes(namespace: str, name: str) -> bytes:
-    if file_storage_backend() == "local":
-        return local_path(namespace, name).read_bytes()
+    file_storage_backend()
     client = _client()
     bucket = os.environ["B2_BUCKET_NAME"]
     last_missing = None
@@ -195,8 +186,7 @@ def read_bytes(namespace: str, name: str) -> bytes:
 
 
 def exists(namespace: str, name: str) -> bool:
-    if file_storage_backend() == "local":
-        return local_path(namespace, name).is_file()
+    file_storage_backend()
     client = _client()
     bucket = os.environ["B2_BUCKET_NAME"]
     for key in _candidate_keys(namespace, name):
@@ -211,16 +201,14 @@ def exists(namespace: str, name: str) -> bool:
 
 
 def delete(namespace: str, name: str) -> None:
-    if file_storage_backend() == "local":
-        local_path(namespace, name).unlink(missing_ok=True)
-    else:
-        client = _client()
-        bucket = os.environ["B2_BUCKET_NAME"]
-        for key in _candidate_keys(namespace, name):
-            try:
-                client.delete_object(Bucket=bucket, Key=key)
-            except Exception as exc:
-                raise _provider_error("delete", exc) from exc
+    file_storage_backend()
+    client = _client()
+    bucket = os.environ["B2_BUCKET_NAME"]
+    for key in _candidate_keys(namespace, name):
+        try:
+            client.delete_object(Bucket=bucket, Key=key)
+        except Exception as exc:
+            raise _provider_error("delete", exc) from exc
 
 
 def copy(source_namespace: str, source_name: str, target_namespace: str, target_name: str,
@@ -256,9 +244,7 @@ def file_response(namespace, name, content_type=None, filename=None, inline=Fals
 
 @contextmanager
 def materialize(namespace: str, name: str):
-    if file_storage_backend() == "local":
-        yield local_path(namespace, name)
-        return
+    file_storage_backend()
     handle = tempfile.NamedTemporaryFile(suffix=Path(name).suffix, delete=False)
     path = Path(handle.name)
     try:

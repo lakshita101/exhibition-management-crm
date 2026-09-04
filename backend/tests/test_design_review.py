@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import tempfile
 import unittest
 from io import BytesIO
@@ -15,6 +16,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.database import Base
 from app import storage
+from b2_fakes import MemoryB2Client
 from app.rbac import ROLE_PERMISSIONS
 from app.models import (BusinessDocument, Client, ClientQuotation, DesignRequest,
                         DesignFeedback, DesignReviewToken, DesignTask, DesignVersion, DocumentVersion, Invoice, Lead,
@@ -157,8 +159,7 @@ class DesignReviewTests(unittest.TestCase):
             path.write_bytes(b"%PDF-1.4 test")
             file = SimpleNamespace(content_type="application/pdf", original_name="design.pdf")
             with patch.dict("os.environ", {"SMTP_HOST":"smtp.test", "SMTP_FROM_EMAIL":"crm@example.com"}, clear=False), \
-                 patch.object(storage, "data_path", return_value=Path(folder)), \
-                 patch.object(storage, "file_storage_backend", return_value="local"), \
+                 patch.object(designs, "read_bytes", return_value=path.read_bytes()), \
                  patch.object(designs.smtplib, "SMTP", FakeSmtp):
                 designs.send_design_review_email("client@example.com", "Acme", "DESIGN-TEST", 1, "https://crm.test/review/token", file, path.name)
         message = FakeSmtp.sent
@@ -169,9 +170,8 @@ class DesignReviewTests(unittest.TestCase):
     def test_client_review_package_combines_ordered_pdfs_and_images(self):
         from PIL import Image
         from PyPDF2 import PdfReader, PdfWriter
-        with tempfile.TemporaryDirectory() as folder, \
-             patch.object(storage, "data_path", return_value=Path(folder)), \
-             patch.object(storage, "file_storage_backend", return_value="local"):
+        with tempfile.TemporaryDirectory() as folder:
+            client = MemoryB2Client()
             sources = [("Floor Plan", ".pdf"), ("3D Render", ".pdf"), ("2D Layout", ".png"), ("Artwork", ".pdf")]
             document_ids = []
             for index, (title, extension) in enumerate(sources, start=1):
@@ -188,18 +188,20 @@ class DesignReviewTests(unittest.TestCase):
                 else:
                     writer = PdfWriter(); writer.add_blank_page(width=100 + index, height=200); writer.write(path)
                     content_type = "application/pdf"
+                client.objects[(os.environ["B2_BUCKET_NAME"], storage._key("document_storage", stored))] = path.read_bytes()
                 self.db.add(DocumentVersion(document_id=document.id, version_number=1, original_name=f"{title}{extension}",
                     stored_name=stored, content_type=content_type, extension=extension, size_bytes=path.stat().st_size,
                     uploaded_by=self.designer.id))
             package = DesignVersion(design_request_id=self.request.id, version_number=2, label="Task package",
                 document_id=document_ids[0], extra_document_ids=json.dumps(document_ids[1:]), status="Draft", uploaded_by=self.designer.id)
             self.db.add(package); self.db.commit()
-            combined, combined_path = designs.ensure_client_review_package(self.db, self.request, package, self.designer)
-            self.assertEqual(combined.content_type, "application/pdf")
-            self.assertEqual(len(PdfReader(BytesIO(storage.read_bytes("document_storage", combined_path))).pages), 4)
-            serialized = designs.serialize_version(self.db, package)
-            self.assertEqual(serialized["files"][0]["filename"], "DESIGN-TEST-V2-Client-Review.pdf")
-            self.assertEqual({item["filename"] for item in serialized["files"][1:]}, {f"{title}{extension}" for title, extension in sources})
+            with patch.object(storage, "_client", return_value=client):
+                combined, combined_path = designs.ensure_client_review_package(self.db, self.request, package, self.designer)
+                self.assertEqual(combined.content_type, "application/pdf")
+                self.assertEqual(len(PdfReader(BytesIO(storage.read_bytes("document_storage", combined_path))).pages), 4)
+                serialized = designs.serialize_version(self.db, package)
+                self.assertEqual(serialized["files"][0]["filename"], "DESIGN-TEST-V2-Client-Review.pdf")
+                self.assertEqual({item["filename"] for item in serialized["files"][1:]}, {f"{title}{extension}" for title, extension in sources})
 
     def test_audit_event_is_serialized_as_business_information(self):
         event = SystemAuditEvent(log_code="AUD-TEST", user_email=self.sales.email, occurred_at=datetime.utcnow(),
@@ -430,15 +432,15 @@ class DesignReviewTests(unittest.TestCase):
             quote = ClientQuotation(client_id=self.client.id, design_request_id=self.request.id,
                 sales_executive_id=self.sales.id, quotation_number="QT-AUTO-ATTACH", status="Draft")
             self.db.add(quote); self.db.flush()
-            def storage_root(namespace):
-                return Path(documents) if namespace == "document_storage" else Path(attachments)
-            with patch.object(storage, "data_path", side_effect=storage_root), \
-                 patch.object(storage, "file_storage_backend", return_value="local"):
+            client = MemoryB2Client({
+                (os.environ["B2_BUCKET_NAME"], storage._key("document_storage", source.name)): source.read_bytes()
+            })
+            with patch.object(storage, "_client", return_value=client):
                 quotations.attach_approved_design(self.db, quote, self.request, self.sales)
                 self.db.flush()
             linked = self.db.query(QuotationAttachment).filter_by(quotation_id=quote.id).one()
             self.assertEqual(linked.original_name, "Acme-approved.pdf")
-            self.assertEqual((Path(attachments) / linked.stored_name).read_bytes(), source.read_bytes())
+            self.assertEqual(client.objects[(os.environ["B2_BUCKET_NAME"], storage._key("quotation_uploads", linked.stored_name))], source.read_bytes())
 
     def test_design_quotation_status_synchronizes_originating_lead(self):
         quote = ClientQuotation(client_id=self.client.id, design_request_id=self.request.id,

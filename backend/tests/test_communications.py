@@ -179,8 +179,8 @@ class ClientBoundRecipientTests(unittest.TestCase):
                 def starttls(self): pass
                 def login(self, *_args): pass
                 def send_message(self, message): sent.append(message)
-            with patch.object(storage, "data_path", return_value=__import__("pathlib").Path(directory)), \
-                 patch.object(storage, "file_storage_backend", return_value="local"), \
+            with patch.object(communications, "resolve_document_version", side_effect=lambda db, version: version), \
+                 patch.object(communications, "read_bytes", return_value=content), \
                  patch.object(communications, "smtp_settings", return_value={"host":"smtp.example.test","port":587,"username":None,"password":None,"sender":"crm@example.test","use_tls":False,"use_ssl":False}), \
                  patch.object(communications.smtplib, "SMTP", FakeSmtp):
                 communications.send_email(self.db, row)
