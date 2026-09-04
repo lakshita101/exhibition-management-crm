@@ -56,6 +56,44 @@ def test_b2_storage_round_trip_uses_private_object_api(monkeypatch):
     assert not storage.exists("documents", "sample.pdf")
 
 
+@pytest.mark.parametrize(
+    "legacy_key",
+    [
+        "documents/legacy.pdf",
+        "crm/test/legacy.pdf",
+        "legacy.pdf",
+    ],
+)
+def test_b2_preview_and_download_resolve_existing_legacy_locations(monkeypatch, legacy_key):
+    objects = {("private-crm", legacy_key): b"%PDF-existing"}
+
+    class FakeClient:
+        def get_object(self, **kwargs):
+            return {"Body": BytesIO(objects[(kwargs["Bucket"], kwargs["Key"])])}
+
+        def head_object(self, **kwargs):
+            if (kwargs["Bucket"], kwargs["Key"]) not in objects:
+                raise KeyError(kwargs["Key"])
+
+    monkeypatch.setattr(storage, "file_storage_backend", lambda: "b2")
+    monkeypatch.setattr(storage, "_client", lambda: FakeClient())
+    monkeypatch.setenv("B2_BUCKET_NAME", "private-crm")
+    monkeypatch.setenv("B2_KEY_PREFIX", "crm/test")
+
+    assert storage.exists("documents", "legacy.pdf")
+    download = storage.file_response(
+        "documents", "legacy.pdf", "application/pdf", "Legacy.pdf"
+    )
+    preview = storage.file_response(
+        "documents", "legacy.pdf", "application/pdf", "Legacy.pdf", inline=True
+    )
+
+    assert download.body == b"%PDF-existing"
+    assert download.headers["content-disposition"] == 'attachment; filename="Legacy.pdf"'
+    assert preview.body == b"%PDF-existing"
+    assert preview.headers["content-disposition"] == 'inline; filename="Legacy.pdf"'
+
+
 def test_b2_rejects_account_id_instead_of_application_key_id(monkeypatch):
     monkeypatch.setenv("B2_KEY_ID", "123456789012")
 

@@ -31,6 +31,33 @@ def _key(namespace: str, name: str) -> str:
     return "/".join(x for x in (prefix,namespace.strip("/"),_name(name)) if x)
 
 
+def _candidate_keys(namespace: str, name: str) -> tuple[str, ...]:
+    """Return current and legacy B2 locations for a stored database filename.
+
+    Files have previously been placed both below an application prefix and at
+    the bucket/namespace root. Keep new writes on the configured canonical key,
+    but allow existing database rows to resolve either layout.
+    """
+    prefix = os.getenv("B2_KEY_PREFIX", "crm").strip().strip("/")
+    namespace = namespace.strip("/")
+    filename = _name(name)
+    keys = (
+        _key(namespace, filename),
+        "/".join(x for x in (namespace, filename) if x),
+        "/".join(x for x in (prefix, filename) if x),
+        filename,
+    )
+    return tuple(dict.fromkeys(keys))
+
+
+def _is_missing_object(exc: Exception) -> bool:
+    if isinstance(exc, KeyError):
+        return True
+    response = getattr(exc, "response", None)
+    code = str(((response or {}).get("Error") or {}).get("Code") or "") if isinstance(response, dict) else ""
+    return code in {"NoSuchKey", "404", "NotFound"}
+
+
 @lru_cache(maxsize=4)
 def _configured_client(key_id: str, application_key: str, endpoint: str, region: str):
     """Reuse the S3 client for identical B2 configuration.
@@ -153,44 +180,47 @@ def write_bytes(namespace: str, name: str, content: bytes, content_type: str | N
 def read_bytes(namespace: str, name: str) -> bytes:
     if file_storage_backend() == "local":
         return local_path(namespace, name).read_bytes()
-    try:
-        return _client().get_object(Bucket=os.environ["B2_BUCKET_NAME"], Key=_key(namespace, name))["Body"].read()
-    except Exception as exc:
-        # In-memory/test adapters commonly use KeyError for a missing object.
-        # The real S3 client reports NoSuchKey/404 below.
-        if isinstance(exc, KeyError):
-            raise FileNotFoundError(name) from exc
-        response = getattr(exc, "response", None)
-        code = str(((response or {}).get("Error") or {}).get("Code") or "") if isinstance(response, dict) else ""
-        if code in {"NoSuchKey", "404", "NotFound"}:
-            raise FileNotFoundError(name) from exc
-        raise _provider_error("download", exc) from exc
+    client = _client()
+    bucket = os.environ["B2_BUCKET_NAME"]
+    last_missing = None
+    for key in _candidate_keys(namespace, name):
+        try:
+            return client.get_object(Bucket=bucket, Key=key)["Body"].read()
+        except Exception as exc:
+            if _is_missing_object(exc):
+                last_missing = exc
+                continue
+            raise _provider_error("download", exc) from exc
+    raise FileNotFoundError(name) from last_missing
 
 
 def exists(namespace: str, name: str) -> bool:
     if file_storage_backend() == "local":
         return local_path(namespace, name).is_file()
-    try:
-        _client().head_object(Bucket=os.environ["B2_BUCKET_NAME"], Key=_key(namespace, name))
-        return True
-    except Exception as exc:
-        if isinstance(exc, KeyError):
-            return False
-        response = getattr(exc, "response", None)
-        code = str(((response or {}).get("Error") or {}).get("Code") or "") if isinstance(response, dict) else ""
-        if code in {"NoSuchKey", "404", "NotFound"}:
-            return False
-        raise _provider_error("check", exc) from exc
+    client = _client()
+    bucket = os.environ["B2_BUCKET_NAME"]
+    for key in _candidate_keys(namespace, name):
+        try:
+            client.head_object(Bucket=bucket, Key=key)
+            return True
+        except Exception as exc:
+            if _is_missing_object(exc):
+                continue
+            raise _provider_error("check", exc) from exc
+    return False
 
 
 def delete(namespace: str, name: str) -> None:
     if file_storage_backend() == "local":
         local_path(namespace, name).unlink(missing_ok=True)
     else:
-        try:
-            _client().delete_object(Bucket=os.environ["B2_BUCKET_NAME"], Key=_key(namespace, name))
-        except Exception as exc:
-            raise _provider_error("delete", exc) from exc
+        client = _client()
+        bucket = os.environ["B2_BUCKET_NAME"]
+        for key in _candidate_keys(namespace, name):
+            try:
+                client.delete_object(Bucket=bucket, Key=key)
+            except Exception as exc:
+                raise _provider_error("delete", exc) from exc
 
 
 def copy(source_namespace: str, source_name: str, target_namespace: str, target_name: str,
