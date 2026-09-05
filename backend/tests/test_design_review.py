@@ -299,9 +299,9 @@ class DesignReviewTests(unittest.TestCase):
         self.assertEqual(public["gst_rate"], 12)
         self.assertEqual(public["currency"], "EUR")
         self.assertEqual(public["timezone"], "Europe/Paris")
-        with patch.dict("os.environ", {"EMAIL_API_URL":"https://api.resend.com/emails", "EMAIL_API_KEY":"api-secret"}):
-            self.assertEqual(smtp_settings(self.db)["host"], "https://api.resend.com/emails")
-            self.assertEqual(smtp_settings(self.db)["password"], "api-secret")
+        with patch.dict("os.environ", {"EMAIL_API_PROVIDER":"gmail", "EMAIL_API_ACCESS_TOKEN":"oauth-secret"}):
+            self.assertEqual(smtp_settings(self.db)["host"], "https://gmail.googleapis.com/gmail/v1/users/me/messages/send")
+            self.assertEqual(smtp_settings(self.db)["password"], "oauth-secret")
         self.assertEqual(whatsapp_settings(self.db)["phone_id"], "phone-runtime")
         self.assertEqual(whatsapp_settings(self.db)["access_token"], "wa-secret")
         with self.assertRaisesRegex(ValueError, "at least 12 characters"):

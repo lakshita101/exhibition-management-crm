@@ -220,14 +220,15 @@ def validate_deployment_configuration() -> None:
             f"POSTGRES_BACKUP_PROVIDER must identify the managed PostgreSQL backup provider in {APP_ENV}"
         )
     if require_smtp():
-        email_missing = [
-            name for name in ("EMAIL_API_KEY", "EMAIL_FROM_EMAIL") if not os.getenv(name, "").strip()
-        ]
+        email_missing = [name for name in ("EMAIL_FROM_EMAIL",) if not os.getenv(name, "").strip()]
+        has_access_token = bool(os.getenv("EMAIL_API_ACCESS_TOKEN", "").strip())
+        oauth_names = ("EMAIL_OAUTH_CLIENT_ID", "EMAIL_OAUTH_CLIENT_SECRET", "EMAIL_OAUTH_REFRESH_TOKEN")
+        if not has_access_token and not all(os.getenv(name, "").strip() for name in oauth_names):
+            email_missing.append("EMAIL_API_ACCESS_TOKEN or complete EMAIL_OAUTH_* credentials")
         if email_missing:
             raise RuntimeError(
                 f"Missing required outbound-email configuration: {', '.join(email_missing)}"
             )
-        endpoint = os.getenv("EMAIL_API_URL", "https://api.resend.com/emails")
-        parsed = urlparse(endpoint)
-        if parsed.scheme != "https" or parsed.port not in {None, 443}:
-            raise RuntimeError("EMAIL_API_URL must use HTTPS on port 443")
+        provider = os.getenv("EMAIL_API_PROVIDER", "gmail").strip().lower()
+        if provider not in {"gmail", "google", "microsoft", "outlook", "graph"}:
+            raise RuntimeError("EMAIL_API_PROVIDER must be gmail or microsoft")

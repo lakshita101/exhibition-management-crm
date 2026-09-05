@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.models import SystemSetting
 from app.config import settings_encryption_secret
+from app.email_transport import provider_endpoint, provider_name
 
 
 def get_plain_setting(db: Session, key: str, default=None):
@@ -46,10 +47,10 @@ def get_runtime_setting(db: Session, key: str, default=None):
 
 def smtp_settings(db: Session):
     return {
-        "host": os.getenv("EMAIL_API_URL", "https://api.resend.com/emails"),
+        "host": provider_endpoint(provider_name()),
         "port": 443,
-        "username": "api",
-        "password": os.getenv("EMAIL_API_KEY"),
+        "username": "oauth2",
+        "password": os.getenv("EMAIL_API_ACCESS_TOKEN"),
         "sender": os.getenv("EMAIL_FROM_EMAIL") or os.getenv("SMTP_FROM_EMAIL"),
         "use_tls": False,
         "use_ssl": True,

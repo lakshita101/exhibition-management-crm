@@ -289,9 +289,9 @@ def ensure_client_review_package(db, row, version, user):
 
 
 def send_design_review_email(recipient, company_name, request_code, version_number, review_url, file, path=None, config=None):
-    config = config or {"host":os.getenv("EMAIL_API_URL", "https://api.resend.com/emails"),
+    config = config or {"host":smtplib.provider_endpoint(),
         "sender":os.getenv("EMAIL_FROM_EMAIL") or os.getenv("SMTP_FROM_EMAIL"), "port":443,
-        "username":"api", "password":os.getenv("EMAIL_API_KEY"), "use_ssl":True, "use_tls":False}
+        "username":"oauth2", "password":os.getenv("EMAIL_API_ACCESS_TOKEN"), "use_ssl":True, "use_tls":False}
     host = config["host"]
     sender = config["sender"]
     if not host or not sender:
