@@ -2,7 +2,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from io import BytesIO
 import os
-import smtplib
+from app import email_transport as smtplib
 from email.message import EmailMessage
 from typing import Literal
 

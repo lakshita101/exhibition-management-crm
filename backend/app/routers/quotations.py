@@ -2,7 +2,7 @@ import json
 import hashlib
 import os
 import secrets
-import smtplib
+from app import email_transport as smtplib
 import uuid
 from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP

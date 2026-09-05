@@ -4,7 +4,7 @@ import json
 import os
 import re
 import secrets
-import smtplib
+from app import email_transport as smtplib
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone

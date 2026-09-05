@@ -45,15 +45,14 @@ def get_runtime_setting(db: Session, key: str, default=None):
 
 
 def smtp_settings(db: Session):
-    username = get_runtime_setting(db, "email.smtp_username", os.getenv("SMTP_USERNAME"))
     return {
-        "host": get_runtime_setting(db, "email.smtp_host", os.getenv("SMTP_HOST")),
-        "port": int(get_runtime_setting(db, "email.smtp_port", os.getenv("SMTP_PORT", "587")) or 587),
-        "username": username,
-        "password": get_runtime_setting(db, "email.smtp_password", os.getenv("SMTP_PASSWORD")),
-        "sender": os.getenv("SMTP_FROM_EMAIL") or username,
-        "use_tls": os.getenv("SMTP_USE_TLS", "true").lower() in {"1", "true", "yes"},
-        "use_ssl": os.getenv("SMTP_USE_SSL", "false").lower() in {"1", "true", "yes"},
+        "host": os.getenv("EMAIL_API_URL", "https://api.resend.com/emails"),
+        "port": 443,
+        "username": "api",
+        "password": os.getenv("EMAIL_API_KEY"),
+        "sender": os.getenv("EMAIL_FROM_EMAIL") or os.getenv("SMTP_FROM_EMAIL"),
+        "use_tls": False,
+        "use_ssl": True,
     }
 
 

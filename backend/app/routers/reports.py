@@ -7,7 +7,7 @@ import base64
 import json
 import mimetypes
 import os
-import smtplib
+from app import email_transport as smtplib
 from pathlib import Path
 from email.message import EmailMessage
 from zoneinfo import ZoneInfo

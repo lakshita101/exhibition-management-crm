@@ -160,7 +160,7 @@ class DesignReviewTests(unittest.TestCase):
             file = SimpleNamespace(content_type="application/pdf", original_name="design.pdf")
             with patch.dict("os.environ", {"SMTP_HOST":"smtp.test", "SMTP_FROM_EMAIL":"crm@example.com"}, clear=False), \
                  patch.object(designs, "read_bytes", return_value=path.read_bytes()), \
-                 patch.object(designs.smtplib, "SMTP", FakeSmtp):
+                 patch.object(designs.smtplib, "SMTP_SSL", FakeSmtp):
                 designs.send_design_review_email("client@example.com", "Acme", "DESIGN-TEST", 1, "https://crm.test/review/token", file, path.name)
         message = FakeSmtp.sent
         self.assertIn("Here’s your design for review", message["Subject"])
@@ -299,8 +299,9 @@ class DesignReviewTests(unittest.TestCase):
         self.assertEqual(public["gst_rate"], 12)
         self.assertEqual(public["currency"], "EUR")
         self.assertEqual(public["timezone"], "Europe/Paris")
-        self.assertEqual(smtp_settings(self.db)["host"], "smtp.runtime.test")
-        self.assertEqual(smtp_settings(self.db)["password"], "smtp-secret")
+        with patch.dict("os.environ", {"EMAIL_API_URL":"https://api.resend.com/emails", "EMAIL_API_KEY":"api-secret"}):
+            self.assertEqual(smtp_settings(self.db)["host"], "https://api.resend.com/emails")
+            self.assertEqual(smtp_settings(self.db)["password"], "api-secret")
         self.assertEqual(whatsapp_settings(self.db)["phone_id"], "phone-runtime")
         self.assertEqual(whatsapp_settings(self.db)["access_token"], "wa-secret")
         with self.assertRaisesRegex(ValueError, "at least 12 characters"):

@@ -1,6 +1,6 @@
 import json
 import os
-import smtplib
+from app import email_transport as smtplib
 from datetime import date, datetime, timedelta
 from email.message import EmailMessage
 

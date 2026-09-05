@@ -3,7 +3,7 @@ import hashlib
 import hmac
 import os
 import secrets
-import smtplib
+from app import email_transport as smtplib
 import uuid
 from email.message import EmailMessage
 from pathlib import Path

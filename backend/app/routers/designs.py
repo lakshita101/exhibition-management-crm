@@ -3,7 +3,7 @@ import html
 import json
 import os
 import secrets
-import smtplib
+from app import email_transport as smtplib
 from io import BytesIO
 from datetime import date, datetime, timedelta
 from email.message import EmailMessage
@@ -289,9 +289,9 @@ def ensure_client_review_package(db, row, version, user):
 
 
 def send_design_review_email(recipient, company_name, request_code, version_number, review_url, file, path=None, config=None):
-    config = config or {"host":os.getenv("SMTP_HOST"),"sender":os.getenv("SMTP_FROM_EMAIL") or os.getenv("SMTP_USERNAME"),
-        "port":int(os.getenv("SMTP_PORT","587")),"username":os.getenv("SMTP_USERNAME"),"password":os.getenv("SMTP_PASSWORD"),
-        "use_ssl":os.getenv("SMTP_USE_SSL","false").lower()=="true","use_tls":os.getenv("SMTP_USE_TLS","true").lower()=="true"}
+    config = config or {"host":os.getenv("EMAIL_API_URL", "https://api.resend.com/emails"),
+        "sender":os.getenv("EMAIL_FROM_EMAIL") or os.getenv("SMTP_FROM_EMAIL"), "port":443,
+        "username":"api", "password":os.getenv("EMAIL_API_KEY"), "use_ssl":True, "use_tls":False}
     host = config["host"]
     sender = config["sender"]
     if not host or not sender:

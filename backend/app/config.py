@@ -220,24 +220,14 @@ def validate_deployment_configuration() -> None:
             f"POSTGRES_BACKUP_PROVIDER must identify the managed PostgreSQL backup provider in {APP_ENV}"
         )
     if require_smtp():
-        smtp_missing = [
-            name for name in ("SMTP_HOST", "SMTP_FROM_EMAIL") if not os.getenv(name, "").strip()
+        email_missing = [
+            name for name in ("EMAIL_API_KEY", "EMAIL_FROM_EMAIL") if not os.getenv(name, "").strip()
         ]
-        if smtp_missing:
+        if email_missing:
             raise RuntimeError(
-                f"Missing required outbound-email configuration: {', '.join(smtp_missing)}"
+                f"Missing required outbound-email configuration: {', '.join(email_missing)}"
             )
-        try:
-            smtp_port = int(os.getenv("SMTP_PORT", "587"))
-        except ValueError as exc:
-            raise RuntimeError("SMTP_PORT must be a valid port number") from exc
-        if not 1 <= smtp_port <= 65535:
-            raise RuntimeError("SMTP_PORT must be between 1 and 65535")
-        smtp_tls = os.getenv("SMTP_USE_TLS", "true").lower() in {"1", "true", "yes"}
-        smtp_ssl = os.getenv("SMTP_USE_SSL", "false").lower() in {"1", "true", "yes"}
-        if smtp_tls and smtp_ssl:
-            raise RuntimeError("SMTP_USE_TLS and SMTP_USE_SSL cannot both be enabled")
-        smtp_username = os.getenv("SMTP_USERNAME", "").strip()
-        smtp_password = os.getenv("SMTP_PASSWORD", "").strip()
-        if bool(smtp_username) != bool(smtp_password):
-            raise RuntimeError("SMTP_USERNAME and SMTP_PASSWORD must be configured together")
+        endpoint = os.getenv("EMAIL_API_URL", "https://api.resend.com/emails")
+        parsed = urlparse(endpoint)
+        if parsed.scheme != "https" or parsed.port not in {None, 443}:
+            raise RuntimeError("EMAIL_API_URL must use HTTPS on port 443")
