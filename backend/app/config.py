@@ -62,7 +62,18 @@ def public_app_url() -> str:
     environments must explicitly provide their public HTTPS application URL.
     """
     default = "http://localhost:8000" if APP_ENV in {"development", "test"} else ""
-    return os.getenv("PUBLIC_APP_URL", default).strip().rstrip("/")
+    configured = os.getenv("PUBLIC_APP_URL", default).strip().rstrip("/")
+    render_hostname = os.getenv("RENDER_EXTERNAL_HOSTNAME", "").strip().lower().rstrip(".")
+    try:
+        configured_hostname = (urlparse(configured).hostname or "").lower().rstrip(".")
+    except ValueError:
+        configured_hostname = ""
+    # Render supplies the actual service hostname. Prefer it over a configured
+    # onrender.com hostname so a spelling error cannot create links that route
+    # to x-render-routing:no-server. Explicit custom domains remain supported.
+    if render_hostname and configured_hostname.endswith(".onrender.com"):
+        return f"https://{render_hostname}"
+    return configured
 
 
 def is_public_https_origin(value: str) -> bool:

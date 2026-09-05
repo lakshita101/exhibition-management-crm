@@ -20,6 +20,26 @@ class PublicActionUrlTests(unittest.TestCase):
                 "http://localhost:8000/api/design-review/token",
             )
 
+    def test_render_hostname_corrects_misspelled_onrender_public_url(self):
+        with patch("app.config.APP_ENV", "production"), patch.dict(os.environ, {
+            "PUBLIC_APP_URL": "https://globesctive-pro-login-page.onrender.com",
+            "RENDER_EXTERNAL_HOSTNAME": "globlesective-pro-login-page.onrender.com",
+        }):
+            self.assertEqual(
+                external_action_url("api/quotation-response/token"),
+                "https://globlesective-pro-login-page.onrender.com/api/quotation-response/token",
+            )
+
+    def test_render_hostname_does_not_override_custom_domain(self):
+        with patch("app.config.APP_ENV", "production"), patch.dict(os.environ, {
+            "PUBLIC_APP_URL": "https://crm.company.com",
+            "RENDER_EXTERNAL_HOSTNAME": "globlesective-pro-login-page.onrender.com",
+        }):
+            self.assertEqual(
+                external_action_url("api/quotation-response/token"),
+                "https://crm.company.com/api/quotation-response/token",
+            )
+
     def test_non_public_origins_are_rejected_outside_development(self):
         for base in (
             "http://localhost:8000",
