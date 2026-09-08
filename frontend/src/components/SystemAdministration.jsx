@@ -56,7 +56,9 @@ export function SystemSettings() {
   const [drafts,setDrafts]=useState({}),[activeArea,setActiveArea]=useState('settings');
   const [lookup,setLookup]=useState({category:'General',code:'',label:''}),[template,setTemplate]=useState({template_type:'Email',name:'',subject:'',body:''});
   const [error,setError]=useState(''),[message,setMessage]=useState('');
-  const manualBackupsSupported=health?.manual_backup_supported!==false;
+  const manualBackupsSupported=health
+    ? health.manual_backup_supported??String(health.database_driver||'').startsWith('sqlite')
+    : false;
   const load=useCallback(async()=>{try{const [s,b,h,l,t]=await Promise.all([api.get('/admin/settings'),api.get('/admin/backups'),api.get('/admin/system-health'),api.get('/admin/lookups'),api.get('/admin/templates')]);const loaded=s.data.data;setCompanyLocked(loaded.some(item=>item.key==='company.name'));setLogoUrl(loaded.find(item=>item.key==='branding.logo_url')?.value||'');setDrafts(Object.fromEntries(settingFields.map(field=>{const current=loaded.find(item=>item.key===field.key);const value=current?.value==='••••••••'?'':typeof current?.value==='object'?JSON.stringify(current.value):String(current?.value??field.defaultValue??'');return[field.key,value];})));setBackups(b.data.data);setHealth(h.data.data);setLookups(l.data.data);setTemplates(t.data.data);setError('');}catch(e){setError(e.response?.data?.detail||e.response?.data?.message||'Unable to load system settings');}},[]);
   useEffect(()=>{const initial=window.setTimeout(load,0);return()=>window.clearTimeout(initial);},[load]);
   useEffect(()=>{if(drafts['branding.primary_color'])applyBrandColor(drafts['branding.primary_color']);},[drafts]);
