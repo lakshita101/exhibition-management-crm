@@ -222,10 +222,6 @@ def validate_deployment_configuration() -> None:
             + ", ".join(invalid_origins)
         )
     validate_file_storage_configuration()
-    if os.getenv("POSTGRES_BACKUP_PROVIDER", "").strip().lower() not in {"heroku", "managed", "external"}:
-        raise RuntimeError(
-            f"POSTGRES_BACKUP_PROVIDER must identify the managed PostgreSQL backup provider in {APP_ENV}"
-        )
     if require_smtp():
         email_missing = [name for name in ("EMAIL_FROM_EMAIL",) if not os.getenv(name, "").strip()]
         has_access_token = bool(os.getenv("EMAIL_API_ACCESS_TOKEN", "").strip())

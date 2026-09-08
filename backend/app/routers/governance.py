@@ -2,11 +2,12 @@ import datetime
 import hashlib
 import json
 import os
-import shutil
 import base64
 import sqlite3
 import csv
 import re
+import subprocess
+import tempfile
 from io import StringIO
 from decimal import Decimal
 from typing import Literal
@@ -17,6 +18,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Upl
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, or_
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, joinedload
 
 from app.audit import record_audit
@@ -29,7 +31,7 @@ from app.models import (
 )
 from app.rbac import effective_permission_codes
 from app.config import data_path, settings_encryption_secret
-from app.storage import delete as delete_file, file_response, write_bytes
+from app.storage import delete as delete_file, file_response, read_bytes, write_bytes
 
 router = APIRouter(prefix="/api", tags=["Part 4 Governance"])
 ADMIN = Depends(require_permission("settings.update"))
@@ -468,27 +470,72 @@ def update_template(template_id: int, payload: TemplatePayload, request: Request
 
 
 BACKUP_DIR = Path(os.getenv("BACKUP_DIR", str(data_path("backups")))).expanduser().resolve()
+BACKUP_STORAGE = "database_backups"
+
+
+def _postgres_connection() -> tuple[list[str], dict[str, str]]:
+    """Build libpq arguments without exposing the database password in argv."""
+    url = make_url(DATABASE_URL)
+    args = []
+    if url.host: args.extend(("--host", url.host))
+    if url.port: args.extend(("--port", str(url.port)))
+    if url.username: args.extend(("--username", url.username))
+    if url.database: args.extend(("--dbname", url.database))
+    env = os.environ.copy()
+    if url.password is not None: env["PGPASSWORD"] = url.password
+    query = dict(url.query)
+    if query.get("sslmode"): env["PGSSLMODE"] = query["sslmode"]
+    return args, env
+
+
+def _run_postgres_tool(command: str, extra_args: list[str]) -> None:
+    connection_args, env = _postgres_connection()
+    try:
+        result = subprocess.run(
+            [command, *connection_args, *extra_args], env=env,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError(f"{command} is required for PostgreSQL backup operations") from exc
+    if result.returncode:
+        # libpq errors can contain connection details. Return only the final,
+        # bounded line and redact the configured password if it appears.
+        detail = result.stderr.decode("utf-8", "replace").strip().splitlines()
+        detail = detail[-1] if detail else f"exit code {result.returncode}"
+        password = make_url(DATABASE_URL).password
+        if password: detail = detail.replace(password, "[redacted]")
+        raise RuntimeError(f"{command} failed: {detail[:400]}")
+
+
+def _backup_bytes(record: BackupRecord) -> tuple[str, bytes]:
+    timestamp = f"{datetime.datetime.utcnow():%Y%m%dT%H%M%SZ}"
+    if DATABASE_URL.startswith("sqlite"):
+        source = Path(DATABASE_URL.removeprefix("sqlite:///"))
+        if not source.is_absolute(): source = Path.cwd() / source
+        with tempfile.NamedTemporaryFile(suffix=".db") as target:
+            with sqlite3.connect(source) as source_db, sqlite3.connect(target.name) as target_db:
+                source_db.backup(target_db)
+            return f"{record.backup_code}-{timestamp}.db", Path(target.name).read_bytes()
+    with tempfile.NamedTemporaryFile(suffix=".dump") as target:
+        _run_postgres_tool("pg_dump", ["--format=custom", "--no-owner", "--no-acl", "--file", target.name])
+        return f"{record.backup_code}-{timestamp}.dump", Path(target.name).read_bytes()
+
+
+def _restore_postgres(content: bytes) -> None:
+    with tempfile.NamedTemporaryFile(suffix=".dump") as source:
+        source.write(content); source.flush()
+        _run_postgres_tool("pg_restore", ["--clean", "--if-exists", "--no-owner", "--no-acl", "--single-transaction", "--exit-on-error", source.name])
 
 
 def _backup_database(db: Session, record: BackupRecord) -> None:
-    if not DATABASE_URL.startswith("sqlite"):
-        raise RuntimeError("Database-native backup must be configured for PostgreSQL")
-    source = Path(DATABASE_URL.removeprefix("sqlite:///"))
-    if not source.is_absolute(): source = Path.cwd() / source
-    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-    target = BACKUP_DIR / f"{record.backup_code}-{datetime.datetime.utcnow():%Y%m%dT%H%M%SZ}.db"
-    shutil.copy2(source, target)
-    record.file_name = target.name; record.size_bytes = target.stat().st_size
-    record.checksum = hashlib.sha256(target.read_bytes()).hexdigest()
+    file_name, content = _backup_bytes(record)
+    write_bytes(BACKUP_STORAGE, file_name, content, "application/octet-stream")
+    record.file_name = file_name; record.size_bytes = len(content)
+    record.checksum = hashlib.sha256(content).hexdigest()
     record.status = "Completed"; record.completed_at = datetime.datetime.utcnow()
 
 
 def process_automatic_backups(db: Session) -> None:
-    # Production PostgreSQL backups are managed by the database platform
-    # (for example Heroku PG Backups). Never create misleading failed local
-    # backup records from the application scheduler.
-    if not DATABASE_URL.startswith("sqlite"):
-        return
     now = datetime.datetime.utcnow()
     schedules = (("Daily Incremental", "daily", datetime.timedelta(days=1)), ("Weekly Full", "weekly", datetime.timedelta(days=7)), ("Monthly Archive", "monthly", datetime.timedelta(days=30)))
     enabled = {"daily", "weekly", "monthly"}
@@ -518,46 +565,51 @@ def process_automatic_backups(db: Session) -> None:
 
 @router.get("/admin/backups", dependencies=[Depends(require_role(["Administrator"]))])
 def backups(db: Session = Depends(get_db)):
-    return response([{"id": x.id, "code": x.backup_code, "type": x.backup_type, "status": x.status, "file_name": x.file_name, "location": str(BACKUP_DIR / x.file_name) if x.file_name else None, "size_bytes": x.size_bytes, "checksum": x.checksum, "verified": bool(x.checksum and x.status == "Completed"), "created_at": x.created_at, "completed_at": x.completed_at, "error": x.error} for x in db.query(BackupRecord).order_by(BackupRecord.created_at.desc()).all()])
+    return response([{"id": x.id, "code": x.backup_code, "type": x.backup_type, "status": x.status, "file_name": x.file_name, "location": f"B2:{BACKUP_STORAGE}/{x.file_name}" if x.file_name else None, "size_bytes": x.size_bytes, "checksum": x.checksum, "verified": bool(x.checksum and x.status == "Completed"), "created_at": x.created_at, "completed_at": x.completed_at, "error": x.error} for x in db.query(BackupRecord).order_by(BackupRecord.created_at.desc()).all()])
 
 
 @router.post("/admin/backups", dependencies=[Depends(require_role(["Administrator"]))])
 def create_backup(request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    if not DATABASE_URL.startswith("sqlite"):
-        raise HTTPException(409, "PostgreSQL backups are managed by the configured database provider")
     record = BackupRecord(backup_type="Manual", status="Running", created_by=current_user.id)
     db.add(record); db.flush(); record.backup_code = f"BKP-{record.id:07d}"
     try:
         _backup_database(db, record)
         record_audit(db, module="Backups", action="Backup created", user=current_user, request=request, new_value={"code": record.backup_code, "checksum": record.checksum})
         db.commit()
-        return response({"code": record.backup_code, "type": record.backup_type, "file_name": record.file_name, "location": str(BACKUP_DIR / record.file_name), "size_bytes": record.size_bytes, "checksum": record.checksum, "verified": True, "contents": "CRM database, configuration, audit records and transactional data"}, "Backup completed")
+        return response({"code": record.backup_code, "type": record.backup_type, "file_name": record.file_name, "location": f"B2:{BACKUP_STORAGE}/{record.file_name}", "size_bytes": record.size_bytes, "checksum": record.checksum, "verified": True, "contents": "CRM database, configuration, audit records and transactional data"}, "Backup completed")
     except Exception as exc:
         record.status = "Failed"; record.error = str(exc); record.completed_at = datetime.datetime.utcnow(); db.commit()
-        raise HTTPException(501, str(exc))
+        raise HTTPException(500, str(exc))
 
 
 @router.post("/admin/backups/{backup_id}/restore", dependencies=[Depends(require_role(["Administrator"]))])
 def restore_backup(backup_id: int, payload: ConfirmationPayload, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     if payload.confirmation != "RESTORE": raise HTTPException(422, "Type RESTORE to confirm database restoration")
-    if not DATABASE_URL.startswith("sqlite"): raise HTTPException(501, "Use the configured PostgreSQL restore process for this deployment")
     record = db.query(BackupRecord).filter_by(id=backup_id, status="Completed").first()
-    path = BACKUP_DIR / (record.file_name if record else "")
-    if not record or not path.is_file(): raise HTTPException(404, "Backup file not found")
-    if hashlib.sha256(path.read_bytes()).hexdigest() != record.checksum: raise HTTPException(409, "Backup checksum validation failed")
+    if not record or not record.file_name: raise HTTPException(404, "Backup file not found")
+    try: content = read_bytes(BACKUP_STORAGE, record.file_name)
+    except FileNotFoundError as exc: raise HTTPException(404, "Backup file not found") from exc
+    if hashlib.sha256(content).hexdigest() != record.checksum: raise HTTPException(409, "Backup checksum validation failed")
+    restored_code = record.backup_code
     safety = BackupRecord(backup_type="Pre-restore", status="Running", created_by=current_user.id)
     db.add(safety); db.flush(); safety.backup_code = f"BKP-{safety.id:07d}"; _backup_database(db, safety); db.commit()
+    safety_code = safety.backup_code
     db.close()
-    destination = Path(DATABASE_URL.removeprefix("sqlite:///"))
-    if not destination.is_absolute(): destination = Path.cwd() / destination
-    with sqlite3.connect(path) as source, sqlite3.connect(destination) as target:
-        source.backup(target)
+    engine.dispose()
+    with tempfile.NamedTemporaryFile(suffix=Path(record.file_name).suffix) as source:
+        source.write(content); source.flush()
+        if DATABASE_URL.startswith("sqlite"):
+            destination = Path(DATABASE_URL.removeprefix("sqlite:///"))
+            if not destination.is_absolute(): destination = Path.cwd() / destination
+            with sqlite3.connect(source.name) as source_db, sqlite3.connect(destination) as target_db:
+                source_db.backup(target_db)
+        else: _restore_postgres(content)
     verification = SessionLocal()
     try:
-        record_audit(verification, module="Backups", action="Backup restored", user=verification.query(User).filter_by(id=current_user.id).first(), request=request, new_value={"backup": record.backup_code, "safety_backup": safety.backup_code})
+        record_audit(verification, module="Backups", action="Backup restored", user=verification.query(User).filter_by(id=current_user.id).first(), request=request, new_value={"backup": restored_code, "safety_backup": safety_code})
         verification.commit()
     finally: verification.close()
-    return response({"restored": record.backup_code, "safety_backup": safety.backup_code}, "Backup restored. Restart backend workers before continuing.")
+    return response({"restored": restored_code, "safety_backup": safety_code}, "Backup restored. Restart backend workers before continuing.")
 
 
 @router.get("/admin/system-health", dependencies=[Depends(require_role(["Administrator"]))])
@@ -566,10 +618,9 @@ def system_health(db: Session = Depends(get_db)):
     try: db.execute(func.current_timestamp().select())
     except Exception: database_ok = False
     last_backup = db.query(BackupRecord).filter(BackupRecord.status == "Completed").order_by(BackupRecord.completed_at.desc()).first()
-    local_backups = DATABASE_URL.startswith("sqlite")
     return response({"api": "Healthy", "database": "Healthy" if database_ok else "Unavailable", "database_driver": engine.url.drivername,
-                     "backup_mode": "Application" if local_backups else "Managed PostgreSQL",
-                     "manual_backup_supported": local_backups,
+                     "backup_mode": "Application (B2)",
+                     "manual_backup_supported": True,
                      "last_backup": last_backup.completed_at if last_backup else None, "time": datetime.datetime.utcnow()})
 
 

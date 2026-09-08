@@ -211,7 +211,20 @@ def send_whatsapp(db,row):
     recipient=normalize_whatsapp_recipient(row.recipient_address,config["default_country_code"])
     media_id=media_version=None
     if getattr(row,"document_id",None): media_id,media_version=upload_whatsapp_media(db,row,phone_id,token,config["graph_version"])
-    if media_id:
+    template_name=str(config.get("template_name") or "").strip()
+    if template_name:
+        components=[]
+        if media_id:
+            media_type="image" if media_version.content_type.startswith("image/") else "document"
+            parameter={"type":media_type,media_type:{"id":media_id}}
+            if media_type=="document": parameter[media_type]["filename"]=media_version.original_name
+            components.append({"type":"header","parameters":[parameter]})
+        if config.get("template_include_body"):
+            components.append({"type":"body","parameters":[{"type":"text","text":row.body}]})
+        template={"name":template_name,"language":{"code":str(config.get("template_language") or "en_US")}}
+        if components: template["components"]=components
+        payload_data={"messaging_product":"whatsapp","recipient_type":"individual","to":recipient,"type":"template","template":template}
+    elif media_id:
         media_type="image" if media_version.content_type.startswith("image/") else "document"
         media={"id":media_id,"caption":row.body or ""}
         if media_type=="document": media["filename"]=media_version.original_name
@@ -221,7 +234,9 @@ def send_whatsapp(db,row):
     request=urllib.request.Request(url,data=payload,method="POST",headers={"Authorization":f"Bearer {token}","Content-Type":"application/json"})
     try:
         with urllib.request.urlopen(request,timeout=20) as response:
-            data=json.loads(response.read());return data.get("messages",[{}])[0].get("id")
+            data=json.loads(response.read());provider_id=data.get("messages",[{}])[0].get("id")
+            if not provider_id: raise RuntimeError("Meta accepted the request but did not return a WhatsApp message ID")
+            return provider_id
     except urllib.error.HTTPError as exc:
         raw=exc.read().decode("utf-8","replace")
         try:
@@ -261,6 +276,7 @@ def options(user:User=Depends(require_role(ROLES)),db:Session=Depends(get_db)):
     return {"types":allowed_types(user),"statuses":STATUSES,"whatsapp_available":bool(whatsapp["phone_id"] and whatsapp["access_token"]),
             "whatsapp_webhook_configured":webhook_configured,
             "whatsapp_webhook_url":f"{public_url}/api/communications/webhooks/whatsapp" if webhook_configured else None,
+            "whatsapp_template_configured":bool(str(whatsapp.get("template_name") or "").strip()),
             "clients":[{"id":x.id,"name":x.company_name,"email":x.email,"phone":x.phone} for x in clients.order_by(Client.company_name).all()],
             "message_templates":[{"id":x.id,"name":x.name,"subject":x.subject,"body":x.body}
                                  for x in db.query(SystemTemplate).filter_by(template_type="Message",is_active=True).order_by(SystemTemplate.name).all()]}

@@ -29,6 +29,9 @@ const settingSections = [
     {key:'email.smtp_password',label:'Email password',category:'Email SMTP',sensitive:true,type:'password',help:'Leave blank to keep the saved password.'},
     {key:'whatsapp.phone_number_id',label:'WhatsApp phone number ID',category:'WhatsApp API',placeholder:'Meta phone number ID'},
     {key:'whatsapp.access_token',label:'WhatsApp access token',category:'WhatsApp API',sensitive:true,type:'password',help:'Leave blank to keep the saved token.'},
+    {key:'whatsapp.template_name',label:'Approved Meta template name',category:'WhatsApp API',placeholder:'Example: hello_world',help:'Required to start conversations outside Meta’s 24-hour customer-service window.'},
+    {key:'whatsapp.template_language',label:'Meta template language',category:'WhatsApp API',placeholder:'en_US',defaultValue:'en_US'},
+    {key:'whatsapp.template_include_body',label:'Template has one body variable',category:'WhatsApp API',type:'select',options:['false','true'],defaultValue:'false',help:'Enable only when the approved template contains one body placeholder ({{1}}).'},
   ]},
   { id:'finance', title:'Finance & regional settings', description:'Set taxes, currency and regional display preferences.', fields:[
     {key:'tax.gst_rate',label:'Default GST rate (%)',category:'Tax Rates',type:'number',placeholder:'18'},

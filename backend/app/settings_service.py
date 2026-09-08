@@ -64,6 +64,9 @@ def whatsapp_settings(db: Session):
         "api_url": os.getenv("WHATSAPP_API_URL"),
         "graph_version": os.getenv("WHATSAPP_GRAPH_VERSION", "v25.0"),
         "default_country_code": os.getenv("WHATSAPP_DEFAULT_COUNTRY_CODE", ""),
+        "template_name": get_runtime_setting(db, "whatsapp.template_name", os.getenv("WHATSAPP_TEMPLATE_NAME", "")),
+        "template_language": get_runtime_setting(db, "whatsapp.template_language", os.getenv("WHATSAPP_TEMPLATE_LANGUAGE", "en_US")),
+        "template_include_body": get_runtime_setting(db, "whatsapp.template_include_body", os.getenv("WHATSAPP_TEMPLATE_INCLUDE_BODY", "false").lower() == "true"),
     }
 
 

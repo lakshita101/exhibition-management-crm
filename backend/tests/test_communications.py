@@ -77,6 +77,34 @@ class CommunicationsTests(unittest.TestCase):
             self.assertEqual(payload["to"], "919306304029")
             self.assertEqual(payload["type"], "text")
 
+    def test_approved_template_uses_exact_saved_recipient_outside_service_window(self):
+        row = SimpleNamespace(recipient_address="+91 93063 04029", body="Hello", document_id=None)
+        config = {
+            "phone_id":"123", "access_token":"token", "api_url":None,
+            "graph_version":"v25.0", "default_country_code":"91",
+            "template_name":"hello_world", "template_language":"en_US",
+            "template_include_body":False,
+        }
+        with patch.object(communications, "whatsapp_settings", return_value=config), patch.object(communications.urllib.request, "urlopen", return_value=FakeResponse()) as call:
+            self.assertEqual(communications.send_whatsapp(FakeDb(None), row), "wamid.test")
+            payload = json.loads(call.call_args.args[0].data)
+            self.assertEqual(payload["to"], "919306304029")
+            self.assertEqual(payload["type"], "template")
+            self.assertEqual(payload["template"], {"name":"hello_world", "language":{"code":"en_US"}})
+
+    def test_template_body_is_passed_only_when_approved_template_has_variable(self):
+        row = SimpleNamespace(recipient_address="919306304029", body="Booking confirmed", document_id=None)
+        config = {
+            "phone_id":"123", "access_token":"token", "api_url":None,
+            "graph_version":"v25.0", "default_country_code":"",
+            "template_name":"booking_confirmation", "template_language":"en_US",
+            "template_include_body":True,
+        }
+        with patch.object(communications, "whatsapp_settings", return_value=config), patch.object(communications.urllib.request, "urlopen", return_value=FakeResponse()) as call:
+            communications.send_whatsapp(FakeDb(None), row)
+        payload = json.loads(call.call_args.args[0].data)
+        self.assertEqual(payload["template"]["components"][0]["parameters"][0]["text"], "Booking confirmed")
+
     def test_regular_message_sends_document_by_meta_media_id(self):
         row=SimpleNamespace(recipient_address="919306304029",body="Please find the attached document",document_id=12)
         media_version=SimpleNamespace(original_name="quotation.pdf",content_type="application/pdf")
