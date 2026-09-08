@@ -151,10 +151,10 @@ def cors_allowed_origins() -> list[str]:
 
 
 def run_in_process_background_worker() -> bool:
-    """Allow the convenient scheduler thread only for local development.
+    """Return whether this web process should run the background-job thread.
 
-    Staging and production use the dedicated worker process so web-process
-    scaling cannot execute the same scheduled work more than once.
+    Deployed environments default to a dedicated worker, while an explicit
+    opt-in supports single-instance hosts that do not provide worker services.
     """
     default = "true" if APP_ENV in {"development", "test"} else "false"
     return os.getenv("RUN_IN_PROCESS_BACKGROUND_WORKER", default).lower() in {"1", "true", "yes"}
@@ -220,10 +220,6 @@ def validate_deployment_configuration() -> None:
         raise RuntimeError(
             f"CORS_ALLOWED_ORIGINS contains non-public or non-HTTPS origins in {APP_ENV}: "
             + ", ".join(invalid_origins)
-        )
-    if run_in_process_background_worker():
-        raise RuntimeError(
-            f"RUN_IN_PROCESS_BACKGROUND_WORKER must be false in {APP_ENV}; use the dedicated worker process"
         )
     validate_file_storage_configuration()
     if os.getenv("POSTGRES_BACKUP_PROVIDER", "").strip().lower() not in {"heroku", "managed", "external"}:
