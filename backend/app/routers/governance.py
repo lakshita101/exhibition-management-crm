@@ -523,6 +523,8 @@ def backups(db: Session = Depends(get_db)):
 
 @router.post("/admin/backups", dependencies=[Depends(require_role(["Administrator"]))])
 def create_backup(request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if not DATABASE_URL.startswith("sqlite"):
+        raise HTTPException(409, "PostgreSQL backups are managed by the configured database provider")
     record = BackupRecord(backup_type="Manual", status="Running", created_by=current_user.id)
     db.add(record); db.flush(); record.backup_code = f"BKP-{record.id:07d}"
     try:
@@ -564,7 +566,11 @@ def system_health(db: Session = Depends(get_db)):
     try: db.execute(func.current_timestamp().select())
     except Exception: database_ok = False
     last_backup = db.query(BackupRecord).filter(BackupRecord.status == "Completed").order_by(BackupRecord.completed_at.desc()).first()
-    return response({"api": "Healthy", "database": "Healthy" if database_ok else "Unavailable", "database_driver": engine.url.drivername, "last_backup": last_backup.completed_at if last_backup else None, "time": datetime.datetime.utcnow()})
+    local_backups = DATABASE_URL.startswith("sqlite")
+    return response({"api": "Healthy", "database": "Healthy" if database_ok else "Unavailable", "database_driver": engine.url.drivername,
+                     "backup_mode": "Application" if local_backups else "Managed PostgreSQL",
+                     "manual_backup_supported": local_backups,
+                     "last_backup": last_backup.completed_at if last_backup else None, "time": datetime.datetime.utcnow()})
 
 
 def period_bounds(date_from, date_to):
