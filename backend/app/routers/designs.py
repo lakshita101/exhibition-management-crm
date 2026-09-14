@@ -510,13 +510,8 @@ def brief_file(request_id:int,download:bool=False,user:User=Depends(get_current_
 
 @router.put("/{request_id}/brief")
 def save_brief(request_id:int,payload:BriefPayload,user:User=Depends(get_current_user),db:Session=Depends(get_db)):
-    row=get_request(db,request_id,user);ensure_modify(row,user)
-    if row.approved_at: raise HTTPException(409,"Approved design requests are locked")
-    if row.exhibition and payload.required_delivery_date>row.exhibition.start_date: raise HTTPException(422,"Design delivery must be on or before the exhibition start date")
-    for key,value in payload.model_dump().items(): setattr(row,key,value)
-    if STAGES.index(row.current_stage)<STAGES.index("Brief Received"): add_stage(db,row,"Brief Received",user,notes="Structured design brief completed")
-    record_audit(db,module="Design",action="Design brief updated",user=user,new_value={"request":row.request_code})
-    db.commit();return serialize(db,row,True)
+    get_request(db,request_id,user)
+    raise HTTPException(409,"The Sales Brief is read-only after submission; Design Team must use the transferred Brief")
 
 
 @router.post("/{request_id}/assign")

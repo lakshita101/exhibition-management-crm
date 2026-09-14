@@ -131,6 +131,11 @@ class DesignReviewTests(unittest.TestCase):
         with patch.object(designs, "exists", return_value=True), patch.object(designs, "file_response", return_value=marker) as response:
             self.assertIs(designs.brief_file(request.id, False, self.designer, self.db), marker)
         response.assert_called_once_with("lead_uploads", attachment.stored_name, attachment.content_type, attachment.original_name, inline=True)
+        with self.assertRaises(HTTPException) as read_only:
+            designs.save_brief(request.id, designs.BriefPayload(**values), self.designer, self.db)
+        self.assertEqual(read_only.exception.status_code, 409)
+        self.assertIn("read-only", read_only.exception.detail)
+        self.assertEqual(request.design_requirements, "Island booth")
 
     def test_created_lead_is_always_assigned_to_authenticated_sales_executive(self):
         other = User(name="Other Sales", email="other-sales@example.com", password_hash="x", role_id=self.sales.role_id)
