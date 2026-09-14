@@ -26,7 +26,7 @@ from app.database import DATABASE_URL, SessionLocal, engine, get_db
 from app.dependencies import get_current_user, require_permission, require_role
 from app.models import (
     BackupRecord, Booth, BoothBooking, Client, ClientQuotation, DesignRequest, DesignTask, Exhibition, Invoice, InvoicePayment, Lead, LookupValue,
-    LeadFollowUp, Permission, Role, RolePermission, SalesTarget, SalesTask, SystemAuditEvent,
+    Permission, Role, RolePermission, SalesTarget, SalesTask, SystemAuditEvent,
     SystemSetting, SystemTemplate, User,
 )
 from app.rbac import effective_permission_codes
@@ -755,65 +755,34 @@ def kpis(
         # director, or administrator changes an existing dashboard filter.
         if record_scope_ids is not None:
             executive_query = executive_query.filter(User.id.in_(record_scope_ids)) if record_scope_ids else executive_query.filter(False)
-        performance = []
+        executive_rows = {executive.id: {"user_id": executive.id, "name": executive.name, "leads": 0,
+            "qualified": 0, "converted": 0, "lost": 0, "revenue": 0, "period_sales": 0}
+            for executive in executive_query.order_by(User.name).all()}
         qualified_statuses = {"Brief", "Design Request", "Design Approved", "Negotiation", "Won", "Converted"}
         sale_statuses = {"Paid", "Partially Paid", "Sent", "Generated"}
-        today_start = datetime.datetime.combine(datetime.date.today(), datetime.time.min)
-        today_end = today_start + datetime.timedelta(days=1)
-        now = datetime.datetime.now()
-        for executive in executive_query.order_by(User.name).all():
-            executive_leads = db.query(Lead).filter(Lead.assigned_to == executive.id, Lead.is_archived.is_(False))
-            if country:
-                executive_leads = executive_leads.filter(func.lower(func.trim(Lead.country)) == country.strip().lower())
-            executive_lead_rows = executive_leads.all()
-            executive_invoices = (db.query(Invoice).join(Client, Invoice.client_id == Client.id)
-                .outerjoin(ClientQuotation, Invoice.quotation_id == ClientQuotation.id)
-                .outerjoin(BoothBooking, Invoice.booth_booking_id == BoothBooking.id)
-                .filter(Invoice.issued_at >= start_dt, Invoice.issued_at < end_dt, Invoice.status != "Cancelled")
-                .filter(or_(Client.assigned_to == executive.id,
-                            ClientQuotation.sales_executive_id == executive.id,
-                            BoothBooking.sales_executive_id == executive.id)))
-            if client_id:
-                executive_invoices = executive_invoices.filter(Invoice.client_id == client_id)
-            if country:
-                executive_invoices = executive_invoices.filter(func.lower(func.trim(Client.country)) == country.strip().lower())
-            if exhibition_id:
-                selected_exhibition = db.query(Exhibition).filter_by(id=exhibition_id).first()
-                executive_invoices = executive_invoices.filter(Invoice.exhibition == (selected_exhibition.name if selected_exhibition else "__none__"))
-            executive_invoice_rows = executive_invoices.all()
-            today_sales_query = (db.query(Invoice).join(Client, Invoice.client_id == Client.id)
-                .outerjoin(ClientQuotation, Invoice.quotation_id == ClientQuotation.id)
-                .outerjoin(BoothBooking, Invoice.booth_booking_id == BoothBooking.id)
-                .filter(Invoice.issued_at >= today_start, Invoice.issued_at < today_end,
-                        Invoice.status.in_(sale_statuses), Invoice.status != "Cancelled")
-                .filter(or_(Client.assigned_to == executive.id,
-                            ClientQuotation.sales_executive_id == executive.id,
-                            BoothBooking.sales_executive_id == executive.id)))
-            if client_id:
-                today_sales_query = today_sales_query.filter(Invoice.client_id == client_id)
-            if country:
-                today_sales_query = today_sales_query.filter(func.lower(func.trim(Client.country)) == country.strip().lower())
-            if exhibition_id:
-                selected_exhibition = db.query(Exhibition).filter_by(id=exhibition_id).first()
-                today_sales_query = today_sales_query.filter(Invoice.exhibition == (selected_exhibition.name if selected_exhibition else "__none__"))
-            today_sales = today_sales_query.count()
-            followups = (db.query(LeadFollowUp).join(Lead, LeadFollowUp.lead_id == Lead.id)
-                         .filter(LeadFollowUp.executive_id == executive.id, LeadFollowUp.is_completed.is_(False),
-                                 Lead.is_archived.is_(False)))
-            lead_count = len(executive_lead_rows)
-            converted_count = sum(item.status == "Converted" for item in executive_lead_rows)
-            performance.append({
-                "user_id": executive.id, "name": executive.name, "leads": lead_count,
-                "qualified": sum(item.status in qualified_statuses for item in executive_lead_rows),
-                "converted": converted_count, "lost": sum(item.status == "Lost" for item in executive_lead_rows),
-                "revenue": sum(float(item.paid_amount or 0) for item in executive_invoice_rows),
-                "period_sales": sum(item.status in sale_statuses for item in executive_invoice_rows),
-                "conversion_rate": round(converted_count / lead_count * 100, 2) if lead_count else 0,
-                "sales_today": today_sales,
-                "overdue_followups": followups.filter(LeadFollowUp.due_at < now).count(),
-                "pending_followups": followups.filter(LeadFollowUp.due_at >= now).count(),
-            })
-        all_groups["executive_performance"] = performance
+        all_user_names = {row.id: row.name for row in db.query(User).all()}
+        def owner_row(owner_id):
+            key = owner_id or "unassigned"
+            return executive_rows.setdefault(key, {"user_id": key, "name": all_user_names.get(owner_id, "Unassigned"),
+                "leads": 0, "qualified": 0, "converted": 0, "lost": 0, "revenue": 0, "period_sales": 0})
+        for lead in lead_rows:
+            item = owner_row(lead.assigned_to); item["leads"] += 1
+            item["qualified"] += lead.status in qualified_statuses; item["converted"] += lead.status == "Converted"; item["lost"] += lead.status == "Lost"
+        invoice_clients = {row.id: row for row in db.query(Client).filter(Client.id.in_({item.client_id for item in invoices} or {-1})).all()}
+        invoice_quotes = {row.id: row for row in db.query(ClientQuotation).filter(ClientQuotation.id.in_({item.quotation_id for item in invoices if item.quotation_id} or {-1})).all()}
+        invoice_bookings = {row.id: row for row in db.query(BoothBooking).filter(BoothBooking.id.in_({item.booth_booking_id for item in invoices if item.booth_booking_id} or {-1})).all()}
+        for invoice in invoices:
+            candidates = [invoice_quotes.get(invoice.quotation_id).sales_executive_id if invoice.quotation_id in invoice_quotes else None,
+                          invoice_bookings.get(invoice.booth_booking_id).sales_executive_id if invoice.booth_booking_id in invoice_bookings else None,
+                          invoice_clients.get(invoice.client_id).assigned_to if invoice.client_id in invoice_clients else None]
+            if record_scope_ids is not None:
+                owner_id = next((candidate for candidate in candidates if candidate in record_scope_ids), None)
+            else:
+                owner_id = next((candidate for candidate in candidates if candidate is not None), None)
+            item = owner_row(owner_id); item["revenue"] += float(invoice.paid_amount or 0); item["period_sales"] += invoice.status in sale_statuses
+        performance = sorted(executive_rows.values(), key=lambda item: item["name"])
+        for item in performance:
+            item["conversion_rate"] = round(item["converted"] / item["leads"] * 100, 2) if item["leads"] else 0
 
     design_query = db.query(DesignRequest)
     if role == "Design Team":
@@ -902,8 +871,13 @@ def kpis(
         status = item.status or "Unknown"
         row = finance_groups.setdefault(status, {"key": status, "status": status, "invoices": 0, "outstanding": 0, "received": 0, "overdue": 0, "gst": 0})
         balance = max(float(item.amount or 0) - float(item.paid_amount or 0), 0)
-        row["invoices"] += 1; row["outstanding"] += balance; row["received"] += payment_by_invoice.get(item.id, 0); row["gst"] += float(item.gst_amount or 0)
+        row["invoices"] += 1; row["outstanding"] += balance; row["gst"] += float(item.gst_amount or 0)
         if item.due_date and item.due_date < today: row["overdue"] += balance
+    payment_invoices = {row.id: row for row in db.query(Invoice).filter(Invoice.id.in_(payment_by_invoice or {-1})).all()}
+    for invoice_id, amount in payment_by_invoice.items():
+        status = payment_invoices[invoice_id].status if invoice_id in payment_invoices else "Unknown"
+        row = finance_groups.setdefault(status, {"key": status, "status": status, "invoices": 0, "outstanding": 0, "received": 0, "overdue": 0, "gst": 0})
+        row["received"] += amount
     breakdowns["finance"] = {"title": "Financial breakdown by invoice status", "columns": [
         {"key": "status", "label": "Invoice Status", "format": "status"}, {"key": "invoices", "label": "Invoices", "format": "number"},
         {"key": "outstanding", "label": "Outstanding", "format": "currency"}, {"key": "received", "label": "Payments Received", "format": "currency"},
@@ -923,19 +897,20 @@ def kpis(
     design_groups = {}
     for item in design_rows:
         key = item.assigned_designer_id
-        row = design_groups.setdefault(key, {"key": key or "unassigned", "name": user_names.get(key, "Unassigned"), "requests": 0, "new": 0, "in_progress": 0, "review": 0, "revisions": 0, "approved": 0, "overdue": 0, "completed_tasks": 0, "pending_tasks": 0})
+        row = design_groups.setdefault(key, {"key": key or "unassigned", "name": user_names.get(key, "Unassigned"), "requests": 0, "new": 0, "in_progress": 0, "review": 0, "revisions": 0, "approved": 0, "overdue": 0, "due_today": 0, "completed_tasks": 0, "pending_tasks": 0})
         row["requests"] += 1; row["new"] += item.status == "New Request"; row["in_progress"] += item.status in {"Brief Received", "Assigned", "Concept Design", "Internal Review"}
         row["review"] += item.status == "Client Review"; row["revisions"] += item.status == "Revision"; row["approved"] += bool(item.approved_at)
         row["overdue"] += bool(item.required_delivery_date and item.required_delivery_date < today and not item.approved_at)
+        row["due_today"] += item.required_delivery_date == today and not item.approved_at
     for item in design_task_rows:
         key = item.assigned_to
-        row = design_groups.setdefault(key, {"key": key or "unassigned", "name": user_names.get(key, "Unassigned"), "requests": 0, "new": 0, "in_progress": 0, "review": 0, "revisions": 0, "approved": 0, "overdue": 0, "completed_tasks": 0, "pending_tasks": 0})
+        row = design_groups.setdefault(key, {"key": key or "unassigned", "name": user_names.get(key, "Unassigned"), "requests": 0, "new": 0, "in_progress": 0, "review": 0, "revisions": 0, "approved": 0, "overdue": 0, "due_today": 0, "completed_tasks": 0, "pending_tasks": 0})
         row["completed_tasks"] += item.status == "Completed"; row["pending_tasks"] += item.status != "Completed"
     breakdowns["design"] = {"title": "Design workflow breakdown by designer", "columns": [
         {"key": "name", "label": "Designer", "format": "text"}, {"key": "requests", "label": "Requests", "format": "number"},
         {"key": "new", "label": "New", "format": "number"}, {"key": "in_progress", "label": "In Progress", "format": "number"},
         {"key": "review", "label": "Client Review", "format": "number"}, {"key": "revisions", "label": "Revisions", "format": "number"},
-        {"key": "approved", "label": "Approved", "format": "number"}, {"key": "overdue", "label": "Overdue", "format": "number"},
+        {"key": "approved", "label": "Approved", "format": "number"}, {"key": "overdue", "label": "Overdue", "format": "number"}, {"key": "due_today", "label": "Due Today", "format": "number"},
         {"key": "completed_tasks", "label": "Completed Tasks", "format": "number"}, {"key": "pending_tasks", "label": "Pending Tasks", "format": "number"}], "rows": list(design_groups.values())}
 
     visible_by_role = {

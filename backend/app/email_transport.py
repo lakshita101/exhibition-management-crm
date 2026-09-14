@@ -26,6 +26,31 @@ def provider_endpoint(provider: str | None = None) -> str:
     return PROVIDER_ENDPOINTS[provider or provider_name()]
 
 
+def _oauth_refresh_configured() -> bool:
+    return all(os.getenv(name, "").strip() for name in (
+        "EMAIL_OAUTH_CLIENT_ID", "EMAIL_OAUTH_CLIENT_SECRET", "EMAIL_OAUTH_REFRESH_TOKEN"
+    ))
+
+
+def _oauth_refresh_error(provider: str, exc: Exception) -> RuntimeError:
+    service = "Google" if provider == "gmail" else "Microsoft"
+    code = "oauth_error"
+    if isinstance(exc, urllib.error.HTTPError):
+        try:
+            payload = json.loads(exc.read().decode("utf-8", errors="replace"))
+            code = str(payload.get("error") or code)
+        except (ValueError, AttributeError, OSError):
+            pass
+    safe_code = "".join(character for character in code if character.isalnum() or character in {"_", "-"}) or "oauth_error"
+    if safe_code == "invalid_grant":
+        guidance = "the refresh token is expired, revoked, malformed, or was issued to a different OAuth client"
+    elif safe_code in {"invalid_client", "unauthorized_client"}:
+        guidance = "the OAuth client ID/secret is invalid or does not match the client that issued the refresh token"
+    else:
+        guidance = "the OAuth provider rejected the configured credentials"
+    return RuntimeError(f"Email OAuth refresh rejected by {service} ({safe_code}): {guidance}")
+
+
 def _refreshed_access_token(provider: str, timeout: int) -> str:
     client_id = os.getenv("EMAIL_OAUTH_CLIENT_ID", "").strip()
     client_secret = os.getenv("EMAIL_OAUTH_CLIENT_SECRET", "").strip()
@@ -49,8 +74,12 @@ def _refreshed_access_token(provider: str, timeout: int) -> str:
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             token = json.loads(response.read()).get("access_token", "")
-    except (urllib.error.HTTPError, urllib.error.URLError, ValueError) as exc:
-        raise RuntimeError("Email account OAuth token refresh failed") from exc
+    except urllib.error.HTTPError as exc:
+        raise _oauth_refresh_error(provider, exc) from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError("Email OAuth token endpoint could not be reached over HTTPS") from exc
+    except ValueError as exc:
+        raise RuntimeError("Email OAuth token endpoint returned an invalid response") from exc
     if not token:
         raise RuntimeError("Email account OAuth token refresh returned no access token")
     return token
@@ -76,9 +105,16 @@ class HTTPSMailer:
             raise RuntimeError("Email API must use HTTPS on port 443")
         if self.endpoint != provider_endpoint(self.provider):
             raise RuntimeError("Email API endpoint must be the official Gmail or Microsoft Graph endpoint")
-        self.access_token = _refreshed_access_token(self.provider, self.timeout) or self.access_token
+        refresh_error = None
+        if _oauth_refresh_configured():
+            try:
+                self.access_token = _refreshed_access_token(self.provider, self.timeout)
+            except RuntimeError as exc:
+                refresh_error = exc
+                if not self.access_token:
+                    raise
         if not self.access_token:
-            raise RuntimeError("EMAIL_API_ACCESS_TOKEN is not configured")
+            raise RuntimeError("Configure EMAIL_API_ACCESS_TOKEN or complete EMAIL_OAUTH_* credentials")
 
         raw_message = message.as_bytes()
         headers = {"Authorization": f"Bearer {self.access_token}"}
@@ -95,6 +131,8 @@ class HTTPSMailer:
                 body = response.read()
                 return json.loads(body) if body else {}
         except urllib.error.HTTPError as exc:
+            if exc.code == 401 and refresh_error:
+                raise RuntimeError(f"{refresh_error}; the fallback access token was also rejected or expired") from exc
             raise RuntimeError(f"Email API rejected the message (HTTP {exc.code})") from exc
         except urllib.error.URLError as exc:
             raise RuntimeError("Email API could not be reached over HTTPS") from exc

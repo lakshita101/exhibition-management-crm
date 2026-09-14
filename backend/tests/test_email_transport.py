@@ -1,5 +1,7 @@
 import base64
 import json
+import urllib.error
+from io import BytesIO
 from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
@@ -117,3 +119,46 @@ def test_gmail_refreshes_oauth_token_before_sending(monkeypatch):
     assert email_transport.HTTPSMailer().send_message(message_with_attachment()) == {"id": "sent"}
     assert requests[0].full_url == "https://oauth2.googleapis.com/token"
     assert requests[1].headers["Authorization"] == "Bearer fresh-token"
+
+
+def test_invalid_refresh_token_uses_configured_access_token_without_hiding_failure(monkeypatch):
+    requests = []
+
+    class Response:
+        def __enter__(self): return self
+        def __exit__(self, *_args): return False
+        def read(self): return b'{"id":"sent-with-fallback"}'
+
+    def urlopen(request, timeout):
+        requests.append(request)
+        if request.full_url == "https://oauth2.googleapis.com/token":
+            raise urllib.error.HTTPError(request.full_url, 400, "Bad Request", {},
+                BytesIO(b'{"error":"invalid_grant","error_description":"Token has been expired or revoked."}'))
+        return Response()
+
+    monkeypatch.setenv("EMAIL_API_PROVIDER", "gmail")
+    monkeypatch.setenv("EMAIL_API_ACCESS_TOKEN", "still-valid-access-token")
+    monkeypatch.setenv("EMAIL_OAUTH_CLIENT_ID", "client-id")
+    monkeypatch.setenv("EMAIL_OAUTH_CLIENT_SECRET", "client-secret")
+    monkeypatch.setenv("EMAIL_OAUTH_REFRESH_TOKEN", "revoked-refresh-token")
+    monkeypatch.setattr(email_transport.urllib.request, "urlopen", urlopen)
+
+    assert email_transport.HTTPSMailer().send_message(message_with_attachment()) == {"id": "sent-with-fallback"}
+    assert requests[1].headers["Authorization"] == "Bearer still-valid-access-token"
+
+
+def test_invalid_refresh_token_reports_safe_actionable_google_error(monkeypatch):
+    def urlopen(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 400, "Bad Request", {},
+            BytesIO(b'{"error":"invalid_grant","error_description":"Token has been expired or revoked."}'))
+
+    monkeypatch.setenv("EMAIL_API_PROVIDER", "gmail")
+    monkeypatch.delenv("EMAIL_API_ACCESS_TOKEN", raising=False)
+    monkeypatch.setenv("EMAIL_OAUTH_CLIENT_ID", "client-id")
+    monkeypatch.setenv("EMAIL_OAUTH_CLIENT_SECRET", "client-secret")
+    monkeypatch.setenv("EMAIL_OAUTH_REFRESH_TOKEN", "secret-refresh-token")
+    monkeypatch.setattr(email_transport.urllib.request, "urlopen", urlopen)
+
+    with pytest.raises(RuntimeError, match=r"Google \(invalid_grant\).+expired, revoked") as error:
+        email_transport.HTTPSMailer().send_message(message_with_attachment())
+    assert "secret-refresh-token" not in str(error.value)
