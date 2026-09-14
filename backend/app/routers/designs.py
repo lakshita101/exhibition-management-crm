@@ -402,6 +402,11 @@ def serialize(db, row, detail=False):
         "created_at":row.created_at, "updated_at":row.updated_at}
     if detail:
         result["brief"] = {key:getattr(row,key) for key in BriefPayload.model_fields}
+        brief_file = row.lead.brief_attachment if row.lead else None
+        result["brief_file"] = ({"id":brief_file.id, "name":brief_file.original_name,
+            "content_type":brief_file.content_type, "size_bytes":brief_file.size_bytes,
+            "can_preview":brief_file.content_type in {"application/pdf", "image/jpeg", "image/png", "image/webp"},
+            "created_at":brief_file.created_at} if brief_file else None)
         result["stages"] = [{"id":x.id,"stage":x.stage,"status":x.status,"responsible":x.responsible_user.name if x.responsible_user else "System","deadline":x.deadline,"notes":x.notes,"completed_at":x.completed_at,"created_at":x.created_at} for x in db.query(DesignStageHistory).filter_by(design_request_id=row.id).order_by(DesignStageHistory.id).all()]
         result["versions"] = [serialize_version(db,x) for x in db.query(DesignVersion).filter_by(design_request_id=row.id).order_by(DesignVersion.version_number.desc()).all()]
         result["feedback"] = [{"id":x.id,"version_id":x.design_version_id,"feedback":x.feedback,"type":x.feedback_type,"created_by":x.creator.name,"created_at":x.created_at} for x in db.query(DesignFeedback).filter_by(design_request_id=row.id).order_by(DesignFeedback.created_at.desc()).all()]
@@ -449,8 +454,14 @@ def create_from_lead(lead_id: int, payload: DesignRequestCreate,
     lead = query.first()
     if not lead:
         raise HTTPException(404, "Lead not found")
-    if lead.status != "Meeting Scheduled":
-        raise HTTPException(409, "Complete the Meeting step before creating a design request")
+    if lead.status != "Brief":
+        raise HTTPException(409, "Complete the Brief stage before creating a design request")
+    if not lead.brief_json or not lead.brief_attachment:
+        raise HTTPException(409, "Complete the structured Brief so its PDF can be generated before creating a design request")
+    try:
+        brief = BriefPayload.model_validate_json(lead.brief_json)
+    except ValueError as exc:
+        raise HTTPException(409, "The saved Brief is incomplete; update it before creating a design request") from exc
     existing = db.query(DesignRequest).filter_by(lead_id=lead.id).first()
     if existing:
         return serialize(db, existing, True)
@@ -467,25 +478,34 @@ def create_from_lead(lead_id: int, payload: DesignRequestCreate,
     exhibition = db.query(Exhibition).filter_by(id=payload.exhibition_id).first() if payload.exhibition_id else None
     if payload.exhibition_id and not exhibition:
         raise HTTPException(404, "Exhibition not found")
-    delivery_date = payload.required_delivery_date or (exhibition.start_date if exhibition else None)
+    delivery_date = brief.required_delivery_date
     if delivery_date and delivery_date < business_today():
         raise HTTPException(422, "Required delivery date must be today or a future date")
     row = DesignRequest(client_id=client.id, lead_id=lead.id, exhibition_id=payload.exhibition_id,
         sales_executive_id=lead.assigned_to or user.id, status="New Request", current_stage="New Request",
-        design_requirements=payload.requirements or lead.notes,
-        required_delivery_date=delivery_date)
+        **brief.model_dump())
     db.add(row); db.flush(); row.request_code=f"DESIGN-{row.id:06d}"
     db.add(DesignStageHistory(design_request_id=row.id, stage="New Request", status="Completed",
         responsible_user_id=user.id, notes="Created from qualified design lead", completed_at=datetime.utcnow()))
+    add_stage(db, row, "Brief Received", user, notes=f"Sales Brief and {lead.brief_attachment.original_name} received")
     lead.status="Design Request"
     db.add(LeadActivity(lead_id=lead.id, actor_id=user.id, activity_type="Design Request", description=f"Created {row.request_code}"))
     for designer in db.query(User).filter(User.is_active.is_(True), User.role.has(name="Design Team")).all():
-        notify(db, designer.id, row, f"New design request: {client.company_name}", "A new design request is ready for brief and assignment.", f"design-lead-created:{row.id}:{designer.id}")
+        notify(db, designer.id, row, f"New design request: {client.company_name}", "The structured Sales Brief and its generated PDF are ready for preview and assignment.", f"design-lead-created:{row.id}:{designer.id}")
     db.commit(); db.refresh(row)
     return serialize(db,row,True)
 
 @router.get("/{request_id}")
 def detail(request_id:int,user:User=Depends(get_current_user),db:Session=Depends(get_db)): return serialize(db,get_request(db,request_id,user),True)
+
+
+@router.get("/{request_id}/brief-file")
+def brief_file(request_id:int,download:bool=False,user:User=Depends(get_current_user),db:Session=Depends(get_db)):
+    row=get_request(db,request_id,user)
+    attachment=row.lead.brief_attachment if row.lead else None
+    if not attachment or not exists("lead_uploads",attachment.stored_name):
+        raise HTTPException(404,"Brief file not found")
+    return file_response("lead_uploads",attachment.stored_name,attachment.content_type,attachment.original_name,inline=not download)
 
 
 @router.put("/{request_id}/brief")

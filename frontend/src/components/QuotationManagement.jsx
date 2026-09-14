@@ -9,7 +9,7 @@ const API = '/api/quotations';
 const dateValue = (days = 0) => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
 const boothLine = { service: 'Booth Rental', description: '', quantity: 1, unit: 'Sq. m.', unit_price: 0, discount: 0, gst_rate: 18 };
 const designLine = { service: 'Graphics + Logo', description: '', quantity: 1, unit: 'Unit', unit_price: 0, discount: 0, gst_rate: 18 };
-const blank = (type = 'Booth Client') => ({ client_id: '', design_request_id: '', exhibition_id: '', booth_id: '', booth_details: '', manpower_details: '', transportation_details: '', issue_date: dateValue(), expiry_date: dateValue(7), currency: 'INR', discount: 0, notes: '', line_items: [{ ...(type === 'Design Client' ? designLine : boothLine) }] });
+const blank = (type = 'Design Client') => ({ client_id: '', design_request_id: '', exhibition_id: '', booth_id: '', booth_details: '', manpower_details: '', transportation_details: '', issue_date: dateValue(), expiry_date: dateValue(7), currency: 'INR', discount: 0, notes: '', line_items: [{ ...(type === 'Design Client' ? designLine : boothLine) }] });
 const money = (value, currency = 'INR') => new Intl.NumberFormat('en-IN', { style: 'currency', currency }).format(value || 0);
 const statuses = ['Draft', 'Pending Approval', 'Approved', 'Sent', 'Negotiation', 'Accepted', 'Rejected', 'Expired', 'Converted'];
 
@@ -18,9 +18,10 @@ export default function QuotationManagement({ user }) {
   const [quotes, setQuotes] = useState([]);
   const [options, setOptions] = useState({ clients: [], design_requests: [], exhibitions: [], booths: [], services: [], design_services: [] });
   const [filter, setFilter] = useState('');
+  const [clientType, setClientType] = useState('Design Client');
   const [selected, setSelected] = useState(null);
   const [form, setForm] = useState(blank());
-  const [formType, setFormType] = useState('Booth Client');
+  const [formType, setFormType] = useState('Design Client');
   const [editing, setEditing] = useState(null);
   const [showForm, setShowForm] = useState(false);
   const [negotiating, setNegotiating] = useState(null);
@@ -33,12 +34,12 @@ export default function QuotationManagement({ user }) {
   const load = useCallback(async () => {
     try {
       const [list, opts] = await Promise.all([
-        axios.get(API, { ...config(), params: { status_filter: filter || undefined } }),
+        axios.get(API, { ...config(), params: { status_filter: filter || undefined, client_type: clientType } }),
         axios.get(`${API}/options`, config()),
       ]);
       setQuotes(list.data); setOptions(opts.data); setError('');
     } catch (requestError) { setError(requestError.response?.data?.detail || 'Unable to load quotations.'); }
-  }, [config, filter]);
+  }, [clientType, config, filter]);
 
   useEffect(() => { const first = setTimeout(load, 100); const timer = setInterval(load, 3000); return () => { clearTimeout(first); clearInterval(timer); }; }, [load]);
 
@@ -84,7 +85,7 @@ export default function QuotationManagement({ user }) {
   const total = form.line_items.reduce((sum, line) => { const base = Number(line.quantity) * Number(line.unit_price); const net = Math.max(0, base - Number(line.discount)); return sum + net + net * Number(line.gst_rate) / 100; }, 0) - Number(form.discount);
   const selectedDesignRequest = options.design_requests.find((item) => item.id === Number(form.design_request_id));
   const boothQuotes = quotes.filter((quote) => quote.client_type === 'Booth Client');
-  const designQuotes = quotes.filter((quote) => quote.client_type === 'Design Client' && quote.design_request_id);
+  const designQuotes = quotes.filter((quote) => quote.client_type === 'Design Client');
 
   const chooseClient = (value) => {
     setForm((current) => ({ ...current, client_id: value, design_request_id: '', booth_id: '' }));
@@ -99,9 +100,8 @@ export default function QuotationManagement({ user }) {
   return <section className="quote-module">
     <div className="quote-title"><div><p>QUOTATION MANAGEMENT</p><h2>{manager ? 'Team quotations' : 'My quotations'}</h2></div></div>
     {message && <div className="quote-alert success">{message}</div>}{error && <div className="quote-alert error">{String(error)}</div>}
-    <div className="quote-filter"><select value={filter} onChange={(event) => setFilter(event.target.value)}><option value="">All statuses</option>{statuses.map((item) => <option key={item}>{item}</option>)}</select></div>
-    <section className="quote-group"><div className="quote-group-head"><div><h3>Booth Quotations</h3><p>Reserved Booth Client quotations and booking workflow.</p></div>{!manager && <button onClick={() => create('Booth Client')}><FilePlus2 size={16} /> Create Quotation</button>}</div>{renderTable(boothQuotes, 'Booth Client')}</section>
-    <section className="quote-group design"><div className="quote-group-head"><div><h3>Design Quotations</h3><p>Quotations linked to client-approved designs and originating leads.</p></div>{!manager && <button onClick={() => create('Design Client')}><FilePlus2 size={16} /> Create Design Quotation</button>}</div>{renderTable(designQuotes, 'Design Client')}</section>
+    <div className="quote-filter"><label>Client Type<select value={clientType} onChange={(event) => { setClientType(event.target.value); setSelected(null); }}><option value="Design Client">Design Clients</option><option value="Booth Client">Booth Clients</option></select></label><label>Status<select value={filter} onChange={(event) => setFilter(event.target.value)}><option value="">All statuses</option>{statuses.map((item) => <option key={item}>{item}</option>)}</select></label></div>
+    {clientType === 'Booth Client' ? <section className="quote-group"><div className="quote-group-head"><div><h3>Booth Quotations</h3><p>Reserved Booth Client quotations and booking workflow.</p></div>{!manager && <button onClick={() => create('Booth Client')}><FilePlus2 size={16} /> Create Quotation</button>}</div>{renderTable(boothQuotes, 'Booth Client')}</section> : <section className="quote-group design"><div className="quote-group-head"><div><h3>Design Quotations</h3><p>Quotations linked to client-approved designs and originating leads.</p></div>{!manager && <button onClick={() => create('Design Client')}><FilePlus2 size={16} /> Create Design Quotation</button>}</div>{renderTable(designQuotes, 'Design Client')}</section>}
 
     {negotiating && <div className="quote-modal"><form className="negotiation-form" onSubmit={saveNegotiation}><header><div><small>NEGOTIATION · {negotiating.quote_number}</small><h3>{negotiating.company_name || negotiating.client}</h3><p>{negotiating.client_code || 'Client'} · Total {money(negotiating.total_amount, negotiating.currency)}</p></div><button type="button" onClick={() => setNegotiating(null)}><X /></button></header>{error && <div className="quote-alert error">{String(error)}</div>}<label>Discussion summary *<textarea required minLength="3" value={negotiation.summary} onChange={(event) => setNegotiation({ ...negotiation, summary: event.target.value })} placeholder="Record what was discussed with the client, objections, pricing points and next action." /></label><label>Agreed terms / proposed changes<textarea value={negotiation.agreed_terms} onChange={(event) => setNegotiation({ ...negotiation, agreed_terms: event.target.value })} placeholder="Record agreed scope, commercial terms or changes." /></label><label>Next follow-up<input type="datetime-local" value={negotiation.next_follow_up} onChange={(event) => setNegotiation({ ...negotiation, next_follow_up: event.target.value })} /></label><div className="negotiation-note">Saving moves the quotation to Negotiation. Client Acceptance still happens through the secure link in the quotation email; acceptance then generates the invoice automatically.</div><footer><button type="button" onClick={() => setNegotiating(null)}>Cancel</button><button>Save negotiation</button></footer></form></div>}
 

@@ -20,3 +20,7 @@
   border-radius: 9px;
   background: #f8fafc;
 }
+
+.quote-filter { gap: 10px; }
+.quote-filter label { display: grid; gap: 4px; color: #64748b; font-size: 11px; font-weight: 700; }
+.quote-filter select { background: #fff; color: #17233a; }

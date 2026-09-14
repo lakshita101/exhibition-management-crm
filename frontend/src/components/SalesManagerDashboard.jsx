@@ -9,6 +9,7 @@ import InvoiceManagement from './InvoiceManagement';
 import QuotationManagement from './QuotationManagement';
 import TaskCalendar from './TaskCalendar';
 import DocumentManagement from './DocumentManagement';
+import SalesFiles from './SalesFiles';
 import WorkspaceHeaderActions from './WorkspaceHeaderActions';
 import CommunicationManagement from './CommunicationManagement';
 import ReportsAnalytics from './ReportsAnalytics';
@@ -32,6 +33,7 @@ export default function SalesManagerDashboard({ user, onLogout, onUserUpdated })
         <button onClick={() => setView('quotations')} style={{ ...styles.navItem, ...(view === 'quotations' ? styles.navActive : {}) }}><FileText size={19} /> Quotations</button>
         <button onClick={() => setView('invoices')} style={{ ...styles.navItem, ...(view === 'invoices' ? styles.navActive : {}) }}><ReceiptText size={19} /> Invoices</button>
         <button onClick={() => setView('tasks')} style={{ ...styles.navItem, ...(view === 'tasks' ? styles.navActive : {}) }}><ClipboardCheck size={19} /> Tasks & calendar</button>
+        <button onClick={() => setView('sales-files')} style={{ ...styles.navItem, ...(view === 'sales-files' ? styles.navActive : {}) }}><FolderLock size={19} /> Sales files</button>
         <button onClick={() => setView('documents')} style={{ ...styles.navItem, ...(view === 'documents' ? styles.navActive : {}) }}><FolderLock size={19} /> Documents</button>
         <button onClick={() => setView('communications')} style={{ ...styles.navItem, ...(view === 'communications' ? styles.navActive : {}) }}><MessagesSquare size={19} /> Communications</button>
         <button onClick={() => setView('reports')} style={{ ...styles.navItem, ...(view === 'reports' ? styles.navActive : {}) }}><BarChart3 size={19} /> Reports & analytics</button>
@@ -41,12 +43,12 @@ export default function SalesManagerDashboard({ user, onLogout, onUserUpdated })
       <main className="crm-role-main" style={styles.main}>
         <header className="crm-role-header" style={styles.header}>
           <div>
-            <p style={styles.eyebrow}>{view === 'dashboard' ? 'SALES PERFORMANCE' : view === 'kpis' || view === 'reports' ? 'BUSINESS INTELLIGENCE' : view === 'clients' ? 'CLIENT MANAGEMENT' : view === 'exhibitions' ? 'EXHIBITION MANAGEMENT' : view === 'booths' ? 'BOOTH MANAGEMENT' : view === 'designs' ? 'DESIGN MANAGEMENT' : view === 'quotations' ? 'QUOTATION MANAGEMENT' : view === 'invoices' ? 'INVOICE MANAGEMENT' : view === 'tasks' ? 'TASK MANAGEMENT' : view === 'documents' ? 'DOCUMENT MANAGEMENT' : view === 'communications' ? 'COMMUNICATION MANAGEMENT' : 'ACCOUNT SETTINGS'}</p>
-            <h1 style={styles.title}>{view === 'dashboard' ? 'Team leads dashboard' : view === 'kpis' ? 'Business KPIs' : view === 'clients' ? 'Team client workspace' : view === 'exhibitions' ? 'Exhibition workspace' : view === 'booths' ? 'Booth inventory workspace' : view === 'designs' ? 'Design requests' : view === 'quotations' ? 'Quotation approval workspace' : view === 'invoices' ? 'Financial records workspace' : view === 'tasks' ? 'Team tasks & calendar' : view === 'documents' ? 'Team document library' : view === 'communications' ? 'Team communications' : view === 'reports' ? 'Reports & analytics' : 'My profile'}</h1>
+            <p style={styles.eyebrow}>{view === 'dashboard' ? 'SALES PERFORMANCE' : view === 'kpis' || view === 'reports' ? 'BUSINESS INTELLIGENCE' : view === 'clients' ? 'CLIENT MANAGEMENT' : view === 'exhibitions' ? 'EXHIBITION MANAGEMENT' : view === 'booths' ? 'BOOTH MANAGEMENT' : view === 'designs' ? 'DESIGN MANAGEMENT' : view === 'quotations' ? 'QUOTATION MANAGEMENT' : view === 'invoices' ? 'INVOICE MANAGEMENT' : view === 'tasks' ? 'TASK MANAGEMENT' : view === 'sales-files' ? 'LEAD DOCUMENT MANAGEMENT' : view === 'documents' ? 'DOCUMENT MANAGEMENT' : view === 'communications' ? 'COMMUNICATION MANAGEMENT' : 'ACCOUNT SETTINGS'}</p>
+            <h1 style={styles.title}>{view === 'dashboard' ? 'Team leads dashboard' : view === 'kpis' ? 'Business KPIs' : view === 'clients' ? 'Team client workspace' : view === 'exhibitions' ? 'Exhibition workspace' : view === 'booths' ? 'Booth inventory workspace' : view === 'designs' ? 'Design requests' : view === 'quotations' ? 'Quotation approval workspace' : view === 'invoices' ? 'Financial records workspace' : view === 'tasks' ? 'Team tasks & calendar' : view === 'sales-files' ? 'Sales file library' : view === 'documents' ? 'Team document library' : view === 'communications' ? 'Team communications' : view === 'reports' ? 'Reports & analytics' : 'My profile'}</h1>
           </div>
           <WorkspaceHeaderActions user={user} onProfile={() => setView('profile')} onSettings={() => setView('profile')} onLogout={onLogout} />
         </header>
-        {view === 'dashboard' ? <BusinessDashboard /> : view === 'kpis' ? <KpiDashboard /> : view === 'clients' ? <ClientManagement /> : view === 'exhibitions' ? <ExhibitionManagement user={user} /> : view === 'booths' ? <BoothManagement user={user} /> : view === 'designs' ? <DesignCoordination user={user} /> : view === 'quotations' ? <QuotationManagement user={user} /> : view === 'invoices' ? <InvoiceManagement user={user} /> : view === 'tasks' ? <TaskCalendar user={user} /> : view === 'documents' ? <DocumentManagement /> : view === 'communications' ? <CommunicationManagement /> : view === 'reports' ? <ReportsAnalytics user={user} /> : <ManagerProfile user={user} onUserUpdated={onUserUpdated} />}
+        {view === 'dashboard' ? <BusinessDashboard /> : view === 'kpis' ? <KpiDashboard /> : view === 'clients' ? <ClientManagement /> : view === 'exhibitions' ? <ExhibitionManagement user={user} /> : view === 'booths' ? <BoothManagement user={user} /> : view === 'designs' ? <DesignCoordination user={user} /> : view === 'quotations' ? <QuotationManagement user={user} /> : view === 'invoices' ? <InvoiceManagement user={user} /> : view === 'tasks' ? <TaskCalendar user={user} /> : view === 'sales-files' ? <SalesFiles /> : view === 'documents' ? <DocumentManagement /> : view === 'communications' ? <CommunicationManagement /> : view === 'reports' ? <ReportsAnalytics user={user} /> : <ManagerProfile user={user} onUserUpdated={onUserUpdated} />}
       </main>
     </div>
   );

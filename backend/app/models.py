@@ -60,12 +60,15 @@ class Lead(Base):
     archived_at = Column(DateTime, nullable=True)
     status = Column(String(30), nullable=False, default="New")  # New, Contacted, Qualified, Converted, Lost
     exhibition = Column(String(120), nullable=True)
+    brief_json = Column(Text, nullable=True)
+    brief_attachment_id = Column(Integer, ForeignKey("lead_attachments.id"), nullable=True)
     assigned_to = Column(Integer, ForeignKey("users.id"), nullable=True)
     created_by = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
     assignee = relationship("User", foreign_keys=[assigned_to])
     creator = relationship("User", foreign_keys=[created_by])
+    brief_attachment = relationship("LeadAttachment", foreign_keys=[brief_attachment_id])
 
 
 class Client(Base):
@@ -323,8 +326,9 @@ class LeadAttachment(Base):
     stored_name = Column(String(255), unique=True, nullable=False)
     content_type = Column(String(120), nullable=False)
     size_bytes = Column(Integer, nullable=False)
+    category = Column(String(40), nullable=False, default="Lead Document")
     created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
-    converted_from_lead = relationship("Lead")
+    converted_from_lead = relationship("Lead", foreign_keys=[lead_id])
 
 
 class Exhibition(Base):

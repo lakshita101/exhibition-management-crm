@@ -293,9 +293,12 @@ def options(user:User=Depends(require_role(ROLES)),db:Session=Depends(get_db)):
 
 
 @router.get("")
-def list_quotes(status_filter:str|None=None,user:User=Depends(require_role(ROLES)),db:Session=Depends(get_db)):
+def list_quotes(status_filter:str|None=None,client_type:str|None=None,user:User=Depends(require_role(ROLES)),db:Session=Depends(get_db)):
     query=quote_query(db,user)
     if status_filter: query=query.filter(ClientQuotation.status==status_filter)
+    if client_type:
+        if client_type not in {"Design Client", "Booth Client"}: raise HTTPException(status_code=422,detail="Client type must be Design Client or Booth Client")
+        query=query.join(Client,ClientQuotation.client_id==Client.id).filter(Client.client_type==client_type)
     return [serialize(db,x) for x in query.order_by(ClientQuotation.issued_at.desc()).all()]
 
 

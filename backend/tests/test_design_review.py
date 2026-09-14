@@ -1,4 +1,5 @@
 import hashlib
+import asyncio
 import json
 import os
 import tempfile
@@ -19,7 +20,7 @@ from app import storage
 from b2_fakes import MemoryB2Client
 from app.rbac import ROLE_PERMISSIONS
 from app.models import (BusinessDocument, Client, ClientQuotation, DesignRequest,
-                        DesignFeedback, DesignReviewToken, DesignTask, DesignVersion, DocumentVersion, Invoice, Lead,
+                        DesignFeedback, DesignReviewToken, DesignTask, DesignVersion, DocumentVersion, Invoice, Lead, LeadAttachment,
                         QuotationAttachment, QuotationLineItem, Role, SystemAuditEvent, SystemSetting, User)
 from app.routers import clients, designs, invoices, leads, quotations, reports
 from app.routers.governance import encrypt_setting, public_branding, serialize_audit_event
@@ -75,6 +76,22 @@ class DesignReviewTests(unittest.TestCase):
         self.assertEqual(created["workflow_stage"], "Booth Client Created")
         self.assertEqual(created["account_manager_id"], self.sales.id)
 
+    def test_quotation_list_filters_design_and_booth_clients(self):
+        booth_client = Client(client_code="CLIENT-BOOTH", company_name="Booth Company",
+                              email="booth@example.com", client_type="Booth Client", assigned_to=self.sales.id)
+        self.db.add(booth_client); self.db.flush()
+        self.db.add_all([
+            ClientQuotation(client_id=self.client.id, design_request_id=self.request.id,
+                            sales_executive_id=self.sales.id, quotation_number="QT-DESIGN", status="Draft"),
+            ClientQuotation(client_id=booth_client.id, sales_executive_id=self.sales.id,
+                            quotation_number="QT-BOOTH", status="Draft"),
+        ])
+        self.db.commit()
+        design = quotations.list_quotes(client_type="Design Client", status_filter=None, user=self.sales, db=self.db)
+        booth = quotations.list_quotes(client_type="Booth Client", status_filter=None, user=self.sales, db=self.db)
+        self.assertEqual([row["quote_number"] for row in design], ["QT-DESIGN"])
+        self.assertEqual([row["quote_number"] for row in booth], ["QT-BOOTH"])
+
     def test_required_delivery_date_rejects_past_and_accepts_today(self):
         values = dict(open_sides=1, design_requirements="Layout", client_objectives="Launch")
         with self.assertRaises(ValidationError) as invalid:
@@ -82,6 +99,38 @@ class DesignReviewTests(unittest.TestCase):
         self.assertIn("today or a future date", str(invalid.exception))
         valid = designs.BriefPayload(**values, required_delivery_date=date.today())
         self.assertEqual(valid.required_delivery_date, date.today())
+
+    def test_sales_brief_and_same_file_flow_into_design_request(self):
+        lead = Lead(company_name="Brief Client", email="brief-client@example.com", assigned_to=self.sales.id,
+                    created_by=self.sales.id, status="Meeting Scheduled")
+        self.db.add(lead); self.db.commit()
+        values = dict(open_sides=2, design_requirements="Island booth", client_objectives="Launch product",
+                      required_delivery_date=date.today(), counters=2, reception_desk=True)
+        with patch.object(leads, "write_bytes") as write, patch.object(leads, "register_external_document"):
+            result = leads.save_lead_brief(lead.id, json.dumps(values, default=str), self.sales, self.db)
+        self.assertEqual(lead.status, "Brief")
+        expected_brief_name = f"{lead.lead_code or f'LEAD-{lead.id:06d}'}-Brief.pdf"
+        self.assertEqual(result["file"]["name"], expected_brief_name)
+        attachment = self.db.query(LeadAttachment).filter_by(id=lead.brief_attachment_id).one()
+        write.assert_called_once()
+        generated = write.call_args.args[2]
+        self.assertTrue(generated.startswith(b"%PDF-1.4"))
+        self.assertIn(b"Island booth", generated)
+        self.assertEqual(attachment.category, "Brief")
+
+        created = designs.create_from_lead(lead.id, designs.DesignRequestCreate(), self.sales, self.db)
+        request = self.db.query(DesignRequest).filter_by(id=created["id"]).one()
+        self.assertEqual(lead.status, "Design Request")
+        self.assertEqual(request.current_stage, "Brief Received")
+        self.assertEqual(request.design_requirements, "Island booth")
+        self.assertEqual(request.client_objectives, "Launch product")
+        self.assertEqual(created["brief_file"]["id"], attachment.id)
+        self.assertEqual(created["brief_file"]["name"], expected_brief_name)
+
+        marker = object()
+        with patch.object(designs, "exists", return_value=True), patch.object(designs, "file_response", return_value=marker) as response:
+            self.assertIs(designs.brief_file(request.id, False, self.designer, self.db), marker)
+        response.assert_called_once_with("lead_uploads", attachment.stored_name, attachment.content_type, attachment.original_name, inline=True)
 
     def test_created_lead_is_always_assigned_to_authenticated_sales_executive(self):
         other = User(name="Other Sales", email="other-sales@example.com", password_hash="x", role_id=self.sales.role_id)

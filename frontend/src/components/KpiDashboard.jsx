@@ -28,6 +28,27 @@ function valueOf(key, value) {
   return new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(value);
 }
 
+const breakdownTone=(metric,value)=>{
+  if(['lost','overdue','revisions'].includes(metric))return value>0?'danger':'good';
+  if(['pending','review','outstanding'].includes(metric))return value>0?'warning':'neutral';
+  if(['conversion_rate','retention_rate','occupancy_rate','productivity'].includes(metric))return value>=75?'good':value>=40?'warning':'danger';
+  if(['converted','revenue','sales','received','completed','approved'].includes(metric))return Number(value)>0?'good':'neutral';
+  return 'neutral';
+};
+
+function breakdownValue(column, value) {
+  if (value == null) return '—';
+  if (column.format === 'currency') return new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(value);
+  if (column.format === 'percent') return `${value}%`;
+  if (column.format === 'number') return new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(value);
+  return String(value);
+}
+
+function KpiBreakdown({ definition }) {
+  if (!definition) return null;
+  return <div className="kpi-breakdown"><div className="kpi-breakdown-heading">{definition.title}</div><div className="kpi-breakdown-table"><table><thead><tr>{definition.columns.map(column => <th key={column.key}>{column.label}</th>)}</tr></thead><tbody>{definition.rows.map((row, index) => <tr key={row.key ?? index}>{definition.columns.map((column, columnIndex) => <td key={column.key}>{columnIndex === 0 ? <strong>{breakdownValue(column, row[column.key])}</strong> : <span className={`performance-value ${breakdownTone(column.key, row[column.key])}`}>{breakdownValue(column, row[column.key])}</span>}</td>)}</tr>)}{!definition.rows.length && <tr><td colSpan={definition.columns.length} className="performance-empty">No records match the current filters.</td></tr>}</tbody></table></div></div>;
+}
+
 export default function KpiDashboard() {
   const [filters, setFilters] = useState({ date_from: '', date_to: '' });
   const [data, setData] = useState(null);
@@ -72,6 +93,6 @@ export default function KpiDashboard() {
     <div className="part4-heading"><div><h2>Business KPIs</h2></div><button onClick={() => load()}>Refresh now</button></div>
     <div className="part4-filters"><label>Period<select defaultValue="custom" onChange={e => e.target.value !== 'custom' && setPeriod(e.target.value)}><option value="custom">Custom</option><option value="month">This month</option><option value="quarter">This quarter</option><option value="year">This year</option></select></label><label>From<input type="date" value={filters.date_from || ''} onChange={e => setFilters({ ...filters, date_from: e.target.value })} /></label><label>To<input type="date" value={filters.date_to || ''} onChange={e => setFilters({ ...filters, date_to: e.target.value })} /></label>{canFilter('exhibition_id') && select('exhibition_id', options.exhibitions, 'Exhibition')}{canFilter('sales_executive_id') && select('sales_executive_id', options.sales_executives, 'Sales executive')}{canFilter('department') && select('department', options.departments, 'Department')}{canFilter('client_id') && select('client_id', options.clients, 'Client')}{canFilter('country') && select('country', options.countries, 'Country')}<button onClick={() => setFilters({ date_from: '', date_to: '' })}>Clear</button></div>
     {error && <p className="part4-error">{String(error)}</p>}
-    {loading && !data ? <p>Loading KPIs…</p> : data && (data.visible_groups || []).map(key => <div key={key} className="part4-section"><h3>{groups[key]}</h3><div className="part4-grid">{Object.entries(data[key] || {}).map(([metric, value]) => <article className="part4-card" key={metric}><span>{labels[metric] || metric.replaceAll('_', ' ')}</span><strong>{valueOf(metric, value)}</strong></article>)}</div></div>)}
+    {loading && !data ? <p>Loading KPIs…</p> : data && <>{(data.visible_groups || []).map(key => <div key={key} className="part4-section"><h3>{groups[key]}</h3><div className="part4-grid">{Object.entries(data[key] || {}).map(([metric, value]) => <article className="part4-card" key={metric}><span>{labels[metric] || metric.replaceAll('_', ' ')}</span><strong>{valueOf(metric, value)}</strong></article>)}</div><KpiBreakdown definition={data.breakdowns?.[key]} /></div>)}</>}
   </section>;
 }

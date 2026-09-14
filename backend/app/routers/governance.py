@@ -26,7 +26,7 @@ from app.database import DATABASE_URL, SessionLocal, engine, get_db
 from app.dependencies import get_current_user, require_permission, require_role
 from app.models import (
     BackupRecord, Booth, BoothBooking, Client, ClientQuotation, DesignRequest, DesignTask, Exhibition, Invoice, InvoicePayment, Lead, LookupValue,
-    Permission, Role, RolePermission, SalesTarget, SalesTask, SystemAuditEvent,
+    LeadFollowUp, Permission, Role, RolePermission, SalesTarget, SalesTask, SystemAuditEvent,
     SystemSetting, SystemTemplate, User,
 )
 from app.rbac import effective_permission_codes
@@ -740,13 +740,80 @@ def kpis(
     all_groups = {
         "period": {"from": start, "to": end, "refreshed_at": datetime.datetime.utcnow(), "refresh_seconds": 300},
         "sales": {"total_revenue": revenue, "period_sales": total_sales, "average_deal_value": revenue / total_sales if total_sales else 0, "sales_conversion_rate": round(converted / len(lead_rows) * 100, 2) if lead_rows else 0, "target_achievement": round(revenue / target * 100, 2) if target else None, "sales_growth": round((revenue - prior_revenue) / prior_revenue * 100, 2) if prior_revenue else None},
-        "leads": {"total": len(lead_rows), "qualified": sum(x.status in {"Design Request", "Design Approved", "Negotiation", "Won", "Converted"} for x in lead_rows), "lost": lost, "converted": converted, "average_response_time_hours": None, "average_conversion_time_days": None},
+        "leads": {"total": len(lead_rows), "qualified": sum(x.status in {"Brief", "Design Request", "Design Approved", "Negotiation", "Won", "Converted"} for x in lead_rows), "lost": lost, "converted": converted, "average_response_time_hours": None, "average_conversion_time_days": None},
         "customers": {"total": len(client_rows), "active": sum(x.status == "Active" for x in client_rows), "repeat": sum(bool(x.is_repeat_customer) for x in client_rows), "retention_rate": round(sum(x.status == "Active" for x in client_rows) / len(client_rows) * 100, 2) if client_rows else 0, "satisfaction_score": None},
         "exhibitions": {"total": len(exhibitions), "active": sum(x.status == "Ongoing" for x in exhibitions), "upcoming": sum(x.status == "Upcoming" for x in exhibitions), "total_booths": len(booth_rows), "occupancy_rate": round(sum(x.booking_status in occupied_states for x in booth_rows) / len(booth_rows) * 100, 2) if booth_rows else 0, "booth_revenue": sum(float(x.final_price or 0) for x in booth_rows if x.booking_status in occupied_states)},
         "finance": {"outstanding_payments": outstanding, "payments_received": sum(float(x.amount or 0) for x in payments), "overdue_payments": overdue, "gst_collected": gst, "profit_margin": None},
         "operations": {"completed_tasks": len(completed_tasks), "pending_tasks": sum(x.status != "Completed" for x in task_rows), "employee_productivity": round(len(completed_tasks) / len(task_rows) * 100, 2) if task_rows else 0, "average_follow_up_time_hours": None, "average_resolution_time_hours": None},
         "data_notes": {"profit_margin": "Not calculated because the SRS data model has no expense/cost ledger", "satisfaction_score": "Not calculated because no customer survey source is defined", "response_metrics": "Available after workflow timestamps are recorded consistently"},
     }
+
+    if role in {"Sales Executive", "Sales Manager", "Managing Director", "Administrator"}:
+        executive_query = db.query(User).join(Role).filter(Role.name == "Sales Executive", User.is_active.is_(True))
+        # Use the exact executive/department scope already applied to the KPI
+        # groups above. This keeps table totals aligned when a manager,
+        # director, or administrator changes an existing dashboard filter.
+        if record_scope_ids is not None:
+            executive_query = executive_query.filter(User.id.in_(record_scope_ids)) if record_scope_ids else executive_query.filter(False)
+        performance = []
+        qualified_statuses = {"Brief", "Design Request", "Design Approved", "Negotiation", "Won", "Converted"}
+        sale_statuses = {"Paid", "Partially Paid", "Sent", "Generated"}
+        today_start = datetime.datetime.combine(datetime.date.today(), datetime.time.min)
+        today_end = today_start + datetime.timedelta(days=1)
+        now = datetime.datetime.now()
+        for executive in executive_query.order_by(User.name).all():
+            executive_leads = db.query(Lead).filter(Lead.assigned_to == executive.id, Lead.is_archived.is_(False))
+            if country:
+                executive_leads = executive_leads.filter(func.lower(func.trim(Lead.country)) == country.strip().lower())
+            executive_lead_rows = executive_leads.all()
+            executive_invoices = (db.query(Invoice).join(Client, Invoice.client_id == Client.id)
+                .outerjoin(ClientQuotation, Invoice.quotation_id == ClientQuotation.id)
+                .outerjoin(BoothBooking, Invoice.booth_booking_id == BoothBooking.id)
+                .filter(Invoice.issued_at >= start_dt, Invoice.issued_at < end_dt, Invoice.status != "Cancelled")
+                .filter(or_(Client.assigned_to == executive.id,
+                            ClientQuotation.sales_executive_id == executive.id,
+                            BoothBooking.sales_executive_id == executive.id)))
+            if client_id:
+                executive_invoices = executive_invoices.filter(Invoice.client_id == client_id)
+            if country:
+                executive_invoices = executive_invoices.filter(func.lower(func.trim(Client.country)) == country.strip().lower())
+            if exhibition_id:
+                selected_exhibition = db.query(Exhibition).filter_by(id=exhibition_id).first()
+                executive_invoices = executive_invoices.filter(Invoice.exhibition == (selected_exhibition.name if selected_exhibition else "__none__"))
+            executive_invoice_rows = executive_invoices.all()
+            today_sales_query = (db.query(Invoice).join(Client, Invoice.client_id == Client.id)
+                .outerjoin(ClientQuotation, Invoice.quotation_id == ClientQuotation.id)
+                .outerjoin(BoothBooking, Invoice.booth_booking_id == BoothBooking.id)
+                .filter(Invoice.issued_at >= today_start, Invoice.issued_at < today_end,
+                        Invoice.status.in_(sale_statuses), Invoice.status != "Cancelled")
+                .filter(or_(Client.assigned_to == executive.id,
+                            ClientQuotation.sales_executive_id == executive.id,
+                            BoothBooking.sales_executive_id == executive.id)))
+            if client_id:
+                today_sales_query = today_sales_query.filter(Invoice.client_id == client_id)
+            if country:
+                today_sales_query = today_sales_query.filter(func.lower(func.trim(Client.country)) == country.strip().lower())
+            if exhibition_id:
+                selected_exhibition = db.query(Exhibition).filter_by(id=exhibition_id).first()
+                today_sales_query = today_sales_query.filter(Invoice.exhibition == (selected_exhibition.name if selected_exhibition else "__none__"))
+            today_sales = today_sales_query.count()
+            followups = (db.query(LeadFollowUp).join(Lead, LeadFollowUp.lead_id == Lead.id)
+                         .filter(LeadFollowUp.executive_id == executive.id, LeadFollowUp.is_completed.is_(False),
+                                 Lead.is_archived.is_(False)))
+            lead_count = len(executive_lead_rows)
+            converted_count = sum(item.status == "Converted" for item in executive_lead_rows)
+            performance.append({
+                "user_id": executive.id, "name": executive.name, "leads": lead_count,
+                "qualified": sum(item.status in qualified_statuses for item in executive_lead_rows),
+                "converted": converted_count, "lost": sum(item.status == "Lost" for item in executive_lead_rows),
+                "revenue": sum(float(item.paid_amount or 0) for item in executive_invoice_rows),
+                "period_sales": sum(item.status in sale_statuses for item in executive_invoice_rows),
+                "conversion_rate": round(converted_count / lead_count * 100, 2) if lead_count else 0,
+                "sales_today": today_sales,
+                "overdue_followups": followups.filter(LeadFollowUp.due_at < now).count(),
+                "pending_followups": followups.filter(LeadFollowUp.due_at >= now).count(),
+            })
+        all_groups["executive_performance"] = performance
 
     design_query = db.query(DesignRequest)
     if role == "Design Team":
@@ -772,6 +839,105 @@ def kpis(
         "pending_design_tasks": sum(x.status != "Completed" for x in design_task_rows),
     }
 
+    user_names = {row.id: row.name for row in db.query(User).all()}
+    breakdowns = {}
+    if "performance" in locals():
+        breakdowns["sales"] = {
+            "title": "Sales breakdown by executive",
+            "columns": [
+                {"key": "name", "label": "Sales Executive", "format": "text"},
+                {"key": "revenue", "label": "Revenue", "format": "currency"},
+                {"key": "sales", "label": "Sales", "format": "number"},
+                {"key": "average_deal", "label": "Average Deal", "format": "currency"},
+                {"key": "conversion_rate", "label": "Conversion Rate", "format": "percent"},
+            ],
+            "rows": [{
+                "key": row["user_id"], "name": row["name"], "revenue": row["revenue"],
+                "sales": row["period_sales"],
+                "average_deal": row["revenue"] / row["period_sales"] if row["period_sales"] else 0,
+                "conversion_rate": row["conversion_rate"],
+            } for row in performance],
+        }
+        breakdowns["leads"] = {
+            "title": "Lead breakdown by executive",
+            "columns": [
+                {"key": "name", "label": "Sales Executive", "format": "text"},
+                {"key": "leads", "label": "Leads", "format": "number"},
+                {"key": "qualified", "label": "Qualified", "format": "number"},
+                {"key": "converted", "label": "Converted", "format": "number"},
+                {"key": "lost", "label": "Lost", "format": "number"},
+                {"key": "conversion_rate", "label": "Conversion Rate", "format": "percent"},
+            ],
+            "rows": [{key: value for key, value in row.items() if key not in {"revenue", "period_sales", "sales_today", "overdue_followups", "pending_followups"}} for row in performance],
+        }
+
+    customer_groups = {}
+    for row in client_rows:
+        key = row.assigned_to
+        item = customer_groups.setdefault(key, {"key": key or "unassigned", "name": user_names.get(key, "Unassigned"), "customers": 0, "active": 0, "repeat": 0})
+        item["customers"] += 1; item["active"] += row.status == "Active"; item["repeat"] += bool(row.is_repeat_customer)
+    for item in customer_groups.values():
+        item["retention_rate"] = round(item["active"] / item["customers"] * 100, 2) if item["customers"] else 0
+    breakdowns["customers"] = {"title": "Customer breakdown by executive", "columns": [
+        {"key": "name", "label": "Sales Executive", "format": "text"}, {"key": "customers", "label": "Customers", "format": "number"},
+        {"key": "active", "label": "Active", "format": "number"}, {"key": "repeat", "label": "Repeat", "format": "number"},
+        {"key": "retention_rate", "label": "Retention Rate", "format": "percent"}], "rows": list(customer_groups.values())}
+
+    exhibition_rows = []
+    for item in exhibitions:
+        item_booths = [row for row in booth_rows if row.exhibition_id == item.id]
+        occupied_count = sum(row.booking_status in occupied_states for row in item_booths)
+        exhibition_rows.append({"key": item.id, "name": item.name, "status": item.status, "booths": len(item_booths),
+                                "occupied": occupied_count, "occupancy_rate": round(occupied_count / len(item_booths) * 100, 2) if item_booths else 0,
+                                "revenue": sum(float(row.final_price or 0) for row in item_booths if row.booking_status in occupied_states)})
+    breakdowns["exhibitions"] = {"title": "Exhibition breakdown", "columns": [
+        {"key": "name", "label": "Exhibition", "format": "text"}, {"key": "status", "label": "Status", "format": "status"},
+        {"key": "booths", "label": "Booths", "format": "number"}, {"key": "occupied", "label": "Occupied", "format": "number"},
+        {"key": "occupancy_rate", "label": "Occupancy", "format": "percent"}, {"key": "revenue", "label": "Booth Revenue", "format": "currency"}], "rows": exhibition_rows}
+
+    payment_by_invoice = {}
+    for item in payments: payment_by_invoice[item.invoice_id] = payment_by_invoice.get(item.invoice_id, 0) + float(item.amount or 0)
+    finance_groups = {}
+    for item in invoices:
+        status = item.status or "Unknown"
+        row = finance_groups.setdefault(status, {"key": status, "status": status, "invoices": 0, "outstanding": 0, "received": 0, "overdue": 0, "gst": 0})
+        balance = max(float(item.amount or 0) - float(item.paid_amount or 0), 0)
+        row["invoices"] += 1; row["outstanding"] += balance; row["received"] += payment_by_invoice.get(item.id, 0); row["gst"] += float(item.gst_amount or 0)
+        if item.due_date and item.due_date < today: row["overdue"] += balance
+    breakdowns["finance"] = {"title": "Financial breakdown by invoice status", "columns": [
+        {"key": "status", "label": "Invoice Status", "format": "status"}, {"key": "invoices", "label": "Invoices", "format": "number"},
+        {"key": "outstanding", "label": "Outstanding", "format": "currency"}, {"key": "received", "label": "Payments Received", "format": "currency"},
+        {"key": "overdue", "label": "Overdue", "format": "currency"}, {"key": "gst", "label": "GST", "format": "currency"}], "rows": list(finance_groups.values())}
+
+    operation_groups = {}
+    for item in task_rows:
+        key = item.assigned_to
+        row = operation_groups.setdefault(key, {"key": key or "unassigned", "name": user_names.get(key, "Unassigned"), "tasks": 0, "completed": 0, "pending": 0})
+        row["tasks"] += 1; row["completed"] += item.status == "Completed"; row["pending"] += item.status != "Completed"
+    for row in operation_groups.values(): row["productivity"] = round(row["completed"] / row["tasks"] * 100, 2) if row["tasks"] else 0
+    breakdowns["operations"] = {"title": "Operational breakdown by assignee", "columns": [
+        {"key": "name", "label": "Assignee", "format": "text"}, {"key": "tasks", "label": "Tasks", "format": "number"},
+        {"key": "completed", "label": "Completed", "format": "number"}, {"key": "pending", "label": "Pending", "format": "number"},
+        {"key": "productivity", "label": "Productivity", "format": "percent"}], "rows": list(operation_groups.values())}
+
+    design_groups = {}
+    for item in design_rows:
+        key = item.assigned_designer_id
+        row = design_groups.setdefault(key, {"key": key or "unassigned", "name": user_names.get(key, "Unassigned"), "requests": 0, "new": 0, "in_progress": 0, "review": 0, "revisions": 0, "approved": 0, "overdue": 0, "completed_tasks": 0, "pending_tasks": 0})
+        row["requests"] += 1; row["new"] += item.status == "New Request"; row["in_progress"] += item.status in {"Brief Received", "Assigned", "Concept Design", "Internal Review"}
+        row["review"] += item.status == "Client Review"; row["revisions"] += item.status == "Revision"; row["approved"] += bool(item.approved_at)
+        row["overdue"] += bool(item.required_delivery_date and item.required_delivery_date < today and not item.approved_at)
+    for item in design_task_rows:
+        key = item.assigned_to
+        row = design_groups.setdefault(key, {"key": key or "unassigned", "name": user_names.get(key, "Unassigned"), "requests": 0, "new": 0, "in_progress": 0, "review": 0, "revisions": 0, "approved": 0, "overdue": 0, "completed_tasks": 0, "pending_tasks": 0})
+        row["completed_tasks"] += item.status == "Completed"; row["pending_tasks"] += item.status != "Completed"
+    breakdowns["design"] = {"title": "Design workflow breakdown by designer", "columns": [
+        {"key": "name", "label": "Designer", "format": "text"}, {"key": "requests", "label": "Requests", "format": "number"},
+        {"key": "new", "label": "New", "format": "number"}, {"key": "in_progress", "label": "In Progress", "format": "number"},
+        {"key": "review", "label": "Client Review", "format": "number"}, {"key": "revisions", "label": "Revisions", "format": "number"},
+        {"key": "approved", "label": "Approved", "format": "number"}, {"key": "overdue", "label": "Overdue", "format": "number"},
+        {"key": "completed_tasks", "label": "Completed Tasks", "format": "number"}, {"key": "pending_tasks", "label": "Pending Tasks", "format": "number"}], "rows": list(design_groups.values())}
+
     visible_by_role = {
         "Finance Team": ("finance",),
         "Design Team": ("design",),
@@ -783,6 +949,7 @@ def kpis(
     visible = visible_by_role.get(role, ())
     scoped = {"period": all_groups["period"], "visible_groups": list(visible)}
     scoped.update({key: all_groups[key] for key in visible})
+    scoped["breakdowns"] = {key: breakdowns[key] for key in visible if key in breakdowns}
     relevant_notes = {}
     if any(key in visible for key in ("sales", "leads")):
         relevant_notes["response_metrics"] = all_groups["data_notes"]["response_metrics"]

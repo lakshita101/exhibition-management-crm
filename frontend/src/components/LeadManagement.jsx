@@ -6,9 +6,9 @@ import LeadWorkflow from './LeadWorkflow';
 
 const API = '/api/leads';
 const sources = ['Website', 'Walk-in', 'Referral', 'LinkedIn', 'Facebook', 'Instagram', 'Email Campaign', 'Telephone', 'Trade Show', 'Existing Client'];
-const statuses = ['New', 'Assigned', 'Contacted', 'Follow-up', 'Meeting Scheduled', 'Design Request', 'Design Approved', 'Negotiation', 'Won', 'Lost'];
+const statuses = ['New', 'Assigned', 'Contacted', 'Follow-up', 'Meeting Scheduled', 'Brief', 'Design Request', 'Design Approved', 'Negotiation', 'Won', 'Lost'];
 const filterStatuses = [...statuses, 'Converted'];
-const nextStatuses = { New: ['Assigned', 'Lost'], Assigned: ['Contacted', 'Lost'], Contacted: ['Follow-up', 'Meeting Scheduled', 'Lost'], 'Follow-up': ['Meeting Scheduled', 'Lost'], 'Meeting Scheduled': ['Lost'], 'Design Request': ['Lost'], 'Design Approved': ['Negotiation', 'Lost'], Negotiation: ['Won', 'Lost'], Active: ['Contacted', 'Follow-up', 'Lost'], Won: [], Lost: [] };
+const nextStatuses = { New: ['Assigned', 'Lost'], Assigned: ['Contacted', 'Lost'], Contacted: ['Follow-up', 'Meeting Scheduled', 'Lost'], 'Follow-up': ['Meeting Scheduled', 'Lost'], 'Meeting Scheduled': ['Brief', 'Lost'], Brief: ['Design Request', 'Lost'], 'Design Request': ['Lost'], 'Design Approved': ['Negotiation', 'Lost'], Negotiation: ['Won', 'Lost'], Active: ['Contacted', 'Follow-up', 'Lost'], Won: [], Lost: [] };
 const priorities = ['Low', 'Medium', 'High', 'Urgent'];
 const initialForm = { company_name: '', contact_person: '', email: '', mobile_number: '', country: '', city: '', industry: '', lead_source: 'Website', assigned_executive_id: '', priority: 'Medium', status: 'New', expected_revenue: '', follow_up_date: '', notes: '', exhibition: '' };
 const money = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });

@@ -1,0 +1,24 @@
+.sales-files-module{margin-top:30px}
+.sales-files-module>header{display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:26px}
+.sales-files-module header p{margin:0 0 8px;color:#2563eb;font-size:11px;font-weight:800;letter-spacing:.13em}
+.sales-files-module header h2{margin:0 0 6px;color:#172033;font-size:25px}
+.sales-files-module header span{color:#64748b;font-size:14px}
+.sales-files-alert{margin-bottom:14px;padding:12px 14px;border-radius:8px;background:#fee2e2;color:#b91c1c}
+.sales-files-filters{display:grid;grid-template-columns:minmax(280px,1fr) 190px 260px;gap:10px;margin-bottom:14px;padding:13px;border:1px solid #dbe3ef;border-radius:12px;background:#fff}
+.sales-files-filters label{display:flex;align-items:center;gap:9px;padding:0 11px;border:1px solid #d7dfeb;border-radius:8px;color:#64748b}
+.sales-files-filters input,.sales-files-filters select{width:100%;box-sizing:border-box;border:0;outline:0;background:#fff;color:#25324a;font:inherit}
+.sales-files-filters select{padding:10px;border:1px solid #d7dfeb;border-radius:8px}
+.sales-files-table{overflow:auto;border:1px solid #dbe3ef;border-radius:12px;background:#fff}
+.sales-files-table table{width:100%;border-collapse:collapse}
+.sales-files-table th,.sales-files-table td{padding:17px 15px;border-bottom:1px solid #e5eaf2;text-align:left;vertical-align:middle}
+.sales-files-table th{background:#f8fafc;color:#687791;font-size:10px;letter-spacing:.1em;text-transform:uppercase}
+.sales-files-table td{color:#26344d;font-size:13px}
+.sales-files-table td>strong,.sales-files-table td>small{display:block}
+.sales-files-table td>small{margin-top:6px;color:#8a99af;font-size:11px}
+.meeting-note-text{max-width:520px;margin:7px 0 0;color:#475569;line-height:1.5;white-space:pre-wrap}
+.sales-file-type{display:inline-block;padding:6px 9px;border-radius:999px;background:#eaf2ff;color:#1d4ed8;font-size:11px;font-weight:750}
+.sales-file-actions{display:flex;gap:7px}
+.sales-file-actions button{display:grid;place-items:center;width:35px;height:35px;border:1px solid #d7e0ed;border-radius:8px;background:#fff;color:#52647e;cursor:pointer}
+.sales-file-actions button:hover{border-color:#2563eb;color:#2563eb}
+.sales-files-empty{padding:38px!important;text-align:center!important;color:#8290a5!important}
+@media(max-width:850px){.sales-files-filters{grid-template-columns:1fr}.sales-files-module>header{align-items:flex-start}}

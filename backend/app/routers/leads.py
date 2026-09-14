@@ -1,16 +1,18 @@
 import json
 import re
+import textwrap
 import uuid
 import zipfile
 from io import BytesIO
 from pathlib import Path
 from xml.etree import ElementTree
-from datetime import timedelta
+from datetime import date, timedelta
 from xml.sax.saxutils import escape
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
@@ -20,24 +22,52 @@ from app.document_service import register_external_document
 from app.routers.notifications import create_notification
 from app.models import Client, ClientQuotation, DesignRequest, Invoice, Lead, LeadActivity, LeadAttachment, LeadAuditLog, LeadFollowUp, User
 from app.schemas import ActivityCreate, FollowUpComplete, FollowUpCreate, LeadAssignment, LeadCreate, LeadResponse, LeadUpdate
-from app.config import data_path
+from app.config import business_today, data_path
 from app.storage import delete as delete_file, exists, file_response, write_bytes
 
 router = APIRouter(prefix="/api/leads", tags=["Lead Management"])
 
 LEAD_SOURCES = {"Website", "Walk-in", "Referral", "LinkedIn", "Facebook", "Instagram", "Email Campaign", "Telephone", "Trade Show", "Existing Client"}
-LEAD_STATUSES = {"New", "Assigned", "Contacted", "Follow-up", "Meeting Scheduled", "Design Request", "Design Approved", "Negotiation", "Won", "Lost"}
+LEAD_STATUSES = {"New", "Assigned", "Contacted", "Follow-up", "Meeting Scheduled", "Brief", "Design Request", "Design Approved", "Negotiation", "Won", "Lost"}
 PRIORITIES = {"Low", "Medium", "High", "Urgent"}
 STATUS_TRANSITIONS = {
     "New": {"Assigned", "Lost"}, "Assigned": {"Contacted", "Lost"},
     "Contacted": {"Follow-up", "Meeting Scheduled", "Lost"}, "Follow-up": {"Meeting Scheduled", "Lost"},
-    "Meeting Scheduled": {"Lost"}, "Design Request": {"Lost"}, "Design Approved": {"Negotiation", "Lost"},
+    "Meeting Scheduled": {"Brief", "Lost"}, "Brief": {"Design Request", "Lost"}, "Design Request": {"Lost"}, "Design Approved": {"Negotiation", "Lost"},
     "Negotiation": {"Won", "Lost"}, "Won": set(), "Lost": set(), "Converted": set(),
     "Active": {"Contacted", "Follow-up", "Lost"},
 }
 ATTACHMENTS_DIRECTORY = data_path("lead_uploads")
 STORAGE_NAMESPACE = "lead_uploads"
 ALLOWED_ATTACHMENTS = {"application/pdf", "image/jpeg", "image/png", "image/webp", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}
+
+
+class LeadBriefPayload(BaseModel):
+    open_sides: int = Field(ge=1, le=4)
+    design_requirements: str = Field(min_length=1)
+    branding_requirements: str | None = None
+    budget: float | None = Field(default=None, ge=0)
+    required_delivery_date: date
+    client_objectives: str = Field(min_length=1)
+    brand_guidelines: str | None = None
+    product_information: str | None = None
+    counters: int = Field(default=0, ge=0)
+    meeting_rooms: int = Field(default=0, ge=0)
+    storage_requirements: str | None = None
+    display_units: int = Field(default=0, ge=0)
+    tv_led_requirements: str | None = None
+    reception_desk: bool = False
+    lighting_requirements: str | None = None
+    furniture_requirements: str | None = None
+    special_structures: str | None = None
+    previous_booth_references: str | None = None
+
+    @field_validator("required_delivery_date")
+    @classmethod
+    def delivery_date_cannot_be_in_the_past(cls, value):
+        if value < business_today():
+            raise ValueError("Required delivery date must be today or a future date")
+        return value
 
 
 def normalize_mobile(value: str | None) -> str:
@@ -428,6 +458,8 @@ def delete_lead(lead_id: int, executive: User = Depends(require_role(["Sales Exe
     for attachment in attachments:
         if exists(STORAGE_NAMESPACE, attachment.stored_name):
             delete_file(STORAGE_NAMESPACE, attachment.stored_name)
+    lead.brief_attachment_id = None
+    db.flush()
     db.query(LeadAttachment).filter(LeadAttachment.lead_id == lead.id).delete()
     db.query(LeadFollowUp).filter(LeadFollowUp.lead_id == lead.id).delete()
     db.query(LeadActivity).filter(LeadActivity.lead_id == lead.id).delete()
@@ -474,15 +506,150 @@ def list_activities(lead_id: int, executive: User = Depends(require_role(["Sales
     return [{"id": row.id, "type": row.activity_type, "description": row.description, "actor": row.actor.name, "created_at": row.created_at} for row in rows]
 
 
+def brief_response(lead: Lead):
+    try:
+        values = LeadBriefPayload.model_validate_json(lead.brief_json).model_dump(mode="json") if lead.brief_json else None
+    except ValueError:
+        values = None
+    attachment = lead.brief_attachment
+    return {"brief": values, "file": ({"id":attachment.id, "name":attachment.original_name,
+        "content_type":attachment.content_type, "size_bytes":attachment.size_bytes,
+        "can_preview":attachment.content_type in {"application/pdf", "image/jpeg", "image/png", "image/webp"},
+        "created_at":attachment.created_at} if attachment else None)}
+
+
+def generated_brief_pdf(lead: Lead, payload: LeadBriefPayload) -> bytes:
+    """Build a selectable, multi-page PDF from the validated structured Brief."""
+    values = payload.model_dump(mode="json")
+    fields = [
+        ("Client objectives", values["client_objectives"]),
+        ("Design requirements", values["design_requirements"]),
+        ("Branding requirements", values["branding_requirements"]),
+        ("Brand guidelines", values["brand_guidelines"]),
+        ("Product / service information", values["product_information"]),
+        ("Required delivery date", values["required_delivery_date"]),
+        ("Budget", values["budget"]), ("Open sides", values["open_sides"]),
+        ("Counters", values["counters"]), ("Meeting rooms", values["meeting_rooms"]),
+        ("Display units", values["display_units"]),
+        ("Reception desk required", "Yes" if values["reception_desk"] else "No"),
+        ("Storage requirements", values["storage_requirements"]),
+        ("TV / LED requirements", values["tv_led_requirements"]),
+        ("Lighting requirements", values["lighting_requirements"]),
+        ("Furniture requirements", values["furniture_requirements"]),
+        ("Special structures", values["special_structures"]),
+        ("Previous booth references", values["previous_booth_references"]),
+    ]
+    lines = [("bold", "GLOBESCTIVE EXHIBITION"), ("bold", "STRUCTURED SALES BRIEF"),
+             ("normal", f"Lead: {lead.lead_code or lead.id}"),
+             ("normal", f"Company: {lead.company_name}"),
+             ("normal", f"Contact: {lead.contact_person or '-'}"), ("normal", "")]
+    for label, value in fields:
+        lines.append(("bold", label))
+        paragraphs = str(value if value not in {None, ""} else "-").splitlines() or ["-"]
+        for paragraph in paragraphs:
+            lines.extend(("normal", part) for part in (textwrap.wrap(paragraph, width=82) or [""]))
+        lines.append(("normal", ""))
+    per_page = 45
+    pages = [lines[index:index + per_page] for index in range(0, len(lines), per_page)]
+    page_count = len(pages)
+    normal_font_id, bold_font_id = 3 + page_count * 2, 4 + page_count * 2
+    page_ids = list(range(3, 3 + page_count))
+    content_ids = list(range(3 + page_count, 3 + page_count * 2))
+    objects = ["<< /Type /Catalog /Pages 2 0 R >>",
+               f"<< /Type /Pages /Kids [{' '.join(f'{item} 0 R' for item in page_ids)}] /Count {page_count} >>"]
+    for content_id in content_ids:
+        objects.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 {normal_font_id} 0 R /F2 {bold_font_id} 0 R >> >> /Contents {content_id} 0 R >>")
+    for page_lines in pages:
+        commands = ["BT", "48 790 Td", "14 TL"]
+        for style, line in page_lines:
+            safe = str(line).encode("latin-1", "replace").decode("latin-1").replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+            commands.append(f"/{'F2' if style == 'bold' else 'F1'} 10 Tf ({safe}) Tj T*")
+        commands.append("ET")
+        content = " ".join(commands)
+        objects.append(f"<< /Length {len(content.encode('latin-1'))} >>\nstream\n{content}\nendstream")
+    objects.extend(("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+                    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>"))
+    output = bytearray(b"%PDF-1.4\n"); offsets = []
+    for index, item in enumerate(objects, 1):
+        offsets.append(len(output)); output.extend(f"{index} 0 obj\n".encode()); output.extend(item.encode("latin-1")); output.extend(b"\nendobj\n")
+    xref = len(output); output.extend(f"xref\n0 {len(objects)+1}\n0000000000 65535 f \n".encode())
+    for offset in offsets: output.extend(f"{offset:010d} 00000 n \n".encode())
+    output.extend(f"trailer << /Size {len(objects)+1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF".encode())
+    return bytes(output)
+
+
+@router.get("/{lead_id}/brief")
+def get_brief(lead_id: int, executive: User = Depends(require_role(["Sales Executive"])), db: Session = Depends(get_db)):
+    return brief_response(owned_lead(db, lead_id, executive))
+
+
+@router.put("/{lead_id}/brief")
+def save_lead_brief(lead_id: int, brief: str = Form(...),
+                    executive: User = Depends(require_role(["Sales Executive"])), db: Session = Depends(get_db)):
+    lead = owned_lead(db, lead_id, executive)
+    if lead.status not in {"Meeting Scheduled", "Brief"}:
+        raise HTTPException(status_code=409, detail="Complete the Meeting step before filling the Brief")
+    try:
+        payload = LeadBriefPayload.model_validate_json(brief)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Complete all required Brief fields") from exc
+    content = generated_brief_pdf(lead, payload)
+    stored_name = f"{lead.id}-brief-{uuid.uuid4().hex}.pdf"
+    original_name = f"{lead.lead_code or f'LEAD-{lead.id:06d}'}-Brief.pdf"
+    write_bytes(STORAGE_NAMESPACE, stored_name, content, "application/pdf")
+    previous_stored_name = None
+    file_row = lead.brief_attachment
+    if file_row:
+        previous_stored_name = file_row.stored_name
+        file_row.original_name = original_name
+        file_row.stored_name = stored_name
+        file_row.content_type = "application/pdf"
+        file_row.size_bytes = len(content)
+        file_row.category = "Brief"
+    else:
+        file_row = LeadAttachment(lead_id=lead.id, uploaded_by=executive.id,
+            original_name=original_name, stored_name=stored_name,
+            content_type="application/pdf", size_bytes=len(content), category="Brief")
+        db.add(file_row); db.flush(); lead.brief_attachment_id = file_row.id
+        register_external_document(db, source_kind="lead_attachment", source_id=file_row.id,
+            source_path=ATTACHMENTS_DIRECTORY / stored_name, original_name=file_row.original_name,
+            content_type=file_row.content_type, size_bytes=file_row.size_bytes, uploaded_by=executive.id,
+            related_module="Lead", related_record_id=lead.id, document_type="Agreement")
+    lead.brief_json = json.dumps(payload.model_dump(mode="json"))
+    lead.status = "Brief"
+    db.add(LeadActivity(lead_id=lead.id, actor_id=executive.id, activity_type="Brief",
+        description=f"Structured Brief completed; generated file: {original_name}"))
+    audit(db, lead, executive, "brief_completed", {"brief_attachment_id":lead.brief_attachment_id})
+    db.commit(); db.refresh(lead)
+    if previous_stored_name and previous_stored_name != stored_name:
+        try:
+            delete_file(STORAGE_NAMESPACE, previous_stored_name)
+        except HTTPException:
+            # The newly generated PDF is already committed and usable. A stale
+            # superseded object must not make the successful Brief save fail.
+            pass
+    return brief_response(lead)
+
+
+@router.get("/{lead_id}/brief/file")
+def lead_brief_file(lead_id: int, download: bool = False,
+                    executive: User = Depends(require_role(["Sales Executive"])), db: Session = Depends(get_db)):
+    lead = owned_lead(db, lead_id, executive)
+    row = lead.brief_attachment
+    if not row or not exists(STORAGE_NAMESPACE, row.stored_name):
+        raise HTTPException(status_code=404, detail="Brief file not found")
+    return file_response(STORAGE_NAMESPACE, row.stored_name, row.content_type, row.original_name, inline=not download)
+
+
 @router.get("/{lead_id}/attachments")
 def list_attachments(lead_id: int, executive: User = Depends(require_role(["Sales Executive"])), db: Session = Depends(get_db)):
     owned_lead(db, lead_id, executive)
     rows = db.query(LeadAttachment).filter(LeadAttachment.lead_id == lead_id).order_by(LeadAttachment.created_at.desc()).all()
-    return [{"id": row.id, "name": row.original_name, "content_type": row.content_type, "size_bytes": row.size_bytes, "created_at": row.created_at} for row in rows]
+    return [{"id": row.id, "name": row.original_name, "content_type": row.content_type, "size_bytes": row.size_bytes, "category": row.category, "created_at": row.created_at} for row in rows]
 
 
 @router.post("/{lead_id}/attachments", status_code=status.HTTP_201_CREATED)
-async def upload_attachment(lead_id: int, attachment: UploadFile = File(...), executive: User = Depends(require_role(["Sales Executive"])), db: Session = Depends(get_db)):
+async def upload_attachment(lead_id: int, attachment: UploadFile = File(...), category: str = Form("Lead Document"), executive: User = Depends(require_role(["Sales Executive"])), db: Session = Depends(get_db)):
     lead = owned_lead(db, lead_id, executive)
     if attachment.content_type not in ALLOWED_ATTACHMENTS:
         raise HTTPException(status_code=415, detail="Use PDF, JPG, PNG, WebP, DOCX, or XLSX attachments")
@@ -492,7 +659,8 @@ async def upload_attachment(lead_id: int, attachment: UploadFile = File(...), ex
     suffix = Path(attachment.filename or "attachment").suffix.lower()
     stored_name = f"{lead.id}-{uuid.uuid4().hex}{suffix}"
     write_bytes(STORAGE_NAMESPACE, stored_name, content, attachment.content_type)
-    row = LeadAttachment(lead_id=lead.id, uploaded_by=executive.id, original_name=Path(attachment.filename or "attachment").name, stored_name=stored_name, content_type=attachment.content_type, size_bytes=len(content))
+    allowed_categories = {"Lead Document", "Meeting Notes"}
+    row = LeadAttachment(lead_id=lead.id, uploaded_by=executive.id, original_name=Path(attachment.filename or "attachment").name, stored_name=stored_name, content_type=attachment.content_type, size_bytes=len(content), category=category if category in allowed_categories else "Lead Document")
     db.add(row); db.flush()
     register_external_document(db, source_kind="lead_attachment", source_id=row.id,
         source_path=ATTACHMENTS_DIRECTORY / stored_name, original_name=row.original_name,

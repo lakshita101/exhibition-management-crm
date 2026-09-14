@@ -112,10 +112,14 @@ def apply_compatibility_migrations():
             "expected_revenue": "NUMERIC(12, 2) NOT NULL DEFAULT 0",
             "follow_up_date": "DATETIME", "notes": "TEXT",
             "is_archived": "BOOLEAN NOT NULL DEFAULT 0", "archived_at": "DATETIME", "created_by": "INTEGER",
+            "brief_json": "TEXT", "brief_attachment_id": "INTEGER",
         }
         for column_name, definition in lead_additions.items():
             if lead_columns and column_name not in lead_columns:
                 connection.execute(text(f"ALTER TABLE leads ADD COLUMN {column_name} {definition}"))
+        attachment_columns = {column["name"] for column in inspector.get_columns("lead_attachments")} if "lead_attachments" in table_names else set()
+        if attachment_columns and "category" not in attachment_columns:
+            connection.execute(text("ALTER TABLE lead_attachments ADD COLUMN category VARCHAR(40) NOT NULL DEFAULT 'Lead Document'"))
         if lead_columns:
             connection.execute(text("UPDATE leads SET status = 'Meeting Scheduled' WHERE status = 'Proposal Sent'"))
             connection.execute(text("""
