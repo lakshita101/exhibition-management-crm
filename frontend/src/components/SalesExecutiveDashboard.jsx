@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { BarChart3, Blocks, Building2, CalendarDays, ClipboardCheck, FileText, FolderLock, MessagesSquare, ReceiptText, UserRound, UserRoundCheck } from 'lucide-react';
+import { BarChart3, Blocks, Building2, CalendarDays, Calculator, ClipboardCheck, FileText, FolderLock, MessagesSquare, ReceiptText, UserRound, UserRoundCheck } from 'lucide-react';
+import BudgetEstimator from './BudgetEstimator';
 import BoothManagement from './BoothManagement';
 import ClientManagement from './ClientManagement';
 import CommunicationManagement from './CommunicationManagement';
@@ -17,14 +18,15 @@ import KpiDashboard from './KpiDashboard';
 import DesignCoordination from './DesignCoordination';
 import BrandMark from './BrandMark';
 
-const titles={leads:'Lead workspace',clients:'Client workspace',exhibitions:'Exhibition workspace',booths:'Booth availability',designs:'Design coordination',quotations:'Quotation workspace',invoices:'Invoice workspace',tasks:'Tasks & calendar','sales-files':'Sales file library',documents:'Document library',communications:'Communication center',reports:'My reports',profile:'My profile'};
+const titles={leads:'Lead workspace',clients:'Client workspace',exhibitions:'Exhibition workspace',booths:'Booth availability',designs:'Design coordination',quotations:'Quotation workspace',budget:'Budget estimator',invoices:'Invoice workspace',tasks:'Tasks & calendar','sales-files':'Sales file library',documents:'Document library',communications:'Communication center',reports:'My reports',profile:'My profile'};
 const nav=[['leads','My leads',UserRoundCheck],['clients','My clients',Building2],['exhibitions','Exhibitions',CalendarDays],['booths','Booths & stalls',Blocks],['designs','Design requests',ClipboardCheck],['quotations','Quotations',FileText],['invoices','Invoices',ReceiptText],['tasks','Tasks & calendar',ClipboardCheck],['sales-files','Sales files',FolderLock],['documents','Documents',FolderLock],['communications','Communications',MessagesSquare],['reports','Reports & analytics',BarChart3],['profile','My profile',UserRound]];
 titles.kpis='Business KPIs';
 nav.unshift(['kpis','Business KPIs',BarChart3]);
+nav.splice(6,0,['budget','Budget estimator',Calculator]);
 
 export default function SalesExecutiveDashboard({user,onLogout,onUserUpdated}){
   const [view,setView]=useState('leads');
-  const content=view==='kpis'?<KpiDashboard/>:view==='leads'?<LeadManagement user={user}/>:view==='clients'?<ClientManagement/>:view==='exhibitions'?<ExhibitionManagement user={user}/>:view==='booths'?<BoothManagement user={user}/>:view==='designs'?<DesignCoordination user={user}/>:view==='quotations'?<QuotationManagement user={user}/>:view==='invoices'?<InvoiceManagement user={user}/>:view==='tasks'?<TaskCalendar user={user}/>:view==='sales-files'?<SalesFiles/>:view==='documents'?<DocumentManagement/>:view==='communications'?<CommunicationManagement/>:view==='reports'?<ReportsAnalytics user={user}/>:<ManagerProfile user={user} onUserUpdated={onUserUpdated}/>;
+  const content=view==='kpis'?<KpiDashboard/>:view==='leads'?<LeadManagement user={user}/>:view==='clients'?<ClientManagement/>:view==='exhibitions'?<ExhibitionManagement user={user}/>:view==='booths'?<BoothManagement user={user}/>:view==='designs'?<DesignCoordination user={user}/>:view==='quotations'?<QuotationManagement user={user}/>:view==='budget'?<BudgetEstimator/>:view==='invoices'?<InvoiceManagement user={user}/>:view==='tasks'?<TaskCalendar user={user}/>:view==='sales-files'?<SalesFiles/>:view==='documents'?<DocumentManagement/>:view==='communications'?<CommunicationManagement/>:view==='reports'?<ReportsAnalytics user={user}/>:<ManagerProfile user={user} onUserUpdated={onUserUpdated}/>;
   return <div className="crm-dashboard-shell" style={styles.page}><aside className="crm-role-sidebar" style={styles.sidebar}><div style={styles.brand}><BrandMark size={24}/></div>{nav.map(([key,label,Icon])=><button key={key} onClick={()=>setView(key)} style={{...styles.nav,...(view===key?styles.active:{})}}><Icon size={18}/> {label}</button>)}<div className="crm-sidebar-identity" style={styles.identity}><strong>{user.name}</strong><span>Sales Executive</span></div></aside><main className="crm-role-main" style={styles.main}><header className="crm-role-header" style={styles.header}><div><p style={styles.eyebrow}>SALES EXECUTIVE</p><h1 style={styles.title}>{titles[view]}</h1></div><WorkspaceHeaderActions user={user} onProfile={()=>setView('profile')} onSettings={()=>setView('profile')} onLogout={onLogout}/></header>{content}</main></div>;
 }
 

@@ -6,7 +6,7 @@ ACTIONS = ("create", "read", "update", "delete", "approve", "export", "print", "
 MODULES = (
     "dashboard", "users", "roles", "leads", "clients", "exhibitions", "booths",
     "quotations", "invoices", "payments", "tasks", "documents", "notifications",
-    "communications", "reports", "designs", "audit", "settings", "backups",
+    "communications", "reports", "designs", "budget_estimates", "audit", "settings", "backups",
 )
 
 ROLE_PERMISSIONS = {
@@ -22,14 +22,14 @@ ROLE_PERMISSIONS = {
         "dashboard.read", "leads.*", "clients.*", "exhibitions.*", "booths.*",
         "quotations.*", "invoices.read", "invoices.approve", "tasks.*",
         "documents.*", "notifications.read", "communications.*", "reports.*",
-        "designs.*",
+        "designs.*", "budget_estimates.*",
     },
     "Sales Executive": {
         "dashboard.read", "leads.*", "clients.create", "clients.read", "clients.update",
         "exhibitions.read", "exhibitions.create", "booths.read", "booths.create", "booths.update",
         "quotations.create", "quotations.read", "quotations.update",
         "invoices.read", "tasks.*", "documents.*", "notifications.read",
-        "communications.create", "communications.read", "reports.read", "reports.export",
+        "communications.create", "communications.read", "reports.read", "reports.export", "budget_estimates.*",
         "designs.read", "designs.update",
     },
     "Finance Team": {

@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from app.database import Base, apply_compatibility_migrations, engine, SessionLocal
 from app.models import Role, User
 from app.utils import hash_password
-from app.routers import admin, auth, booths, clients, communications, dashboard, designs, documents, exhibitions, governance, invoices, leads, notifications, quotations, reports, sales_files, tasks
+from app.routers import admin, auth, booths, budget_estimates, clients, communications, dashboard, designs, documents, exhibitions, governance, invoices, leads, notifications, quotations, reports, sales_files, tasks
 from app.dependencies import require_role
 from app.rbac import seed_rbac
 from app.security import SecurityMiddleware
@@ -39,6 +39,7 @@ app.add_middleware(
 
 app.include_router(auth.router)
 app.include_router(admin.router)
+app.include_router(budget_estimates.router)
 app.include_router(dashboard.router)
 app.include_router(leads.router)
 app.include_router(sales_files.router)

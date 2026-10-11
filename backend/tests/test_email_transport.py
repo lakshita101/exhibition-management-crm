@@ -159,6 +159,26 @@ def test_invalid_refresh_token_reports_safe_actionable_google_error(monkeypatch)
     monkeypatch.setenv("EMAIL_OAUTH_REFRESH_TOKEN", "secret-refresh-token")
     monkeypatch.setattr(email_transport.urllib.request, "urlopen", urlopen)
 
-    with pytest.raises(RuntimeError, match=r"Google \(invalid_grant\).+expired, revoked") as error:
+    with pytest.raises(RuntimeError, match=r"Google \(invalid_grant\).+expired or been revoked") as error:
         email_transport.HTTPSMailer().send_message(message_with_attachment())
+    assert "secret-refresh-token" not in str(error.value)
+
+
+def test_invalid_rapt_reports_google_session_policy_without_leaking_response(monkeypatch):
+    def urlopen(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 400, "Bad Request", {}, BytesIO(
+            b'{"error":"invalid_grant","error_subtype":"invalid_rapt",'
+            b'"error_description":"reauth related error (invalid_rapt)","secret":"do-not-report"}'
+        ))
+
+    monkeypatch.setenv("EMAIL_API_PROVIDER", "gmail")
+    monkeypatch.delenv("EMAIL_API_ACCESS_TOKEN", raising=False)
+    monkeypatch.setenv("EMAIL_OAUTH_CLIENT_ID", "client-id")
+    monkeypatch.setenv("EMAIL_OAUTH_CLIENT_SECRET", "client-secret")
+    monkeypatch.setenv("EMAIL_OAUTH_REFRESH_TOKEN", "secret-refresh-token")
+    monkeypatch.setattr(email_transport.urllib.request, "urlopen", urlopen)
+
+    with pytest.raises(RuntimeError, match="session policy") as error:
+        email_transport.HTTPSMailer().send_message(message_with_attachment())
+    assert "do-not-report" not in str(error.value)
     assert "secret-refresh-token" not in str(error.value)

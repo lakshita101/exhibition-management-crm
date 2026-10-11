@@ -35,15 +35,27 @@ def _oauth_refresh_configured() -> bool:
 def _oauth_refresh_error(provider: str, exc: Exception) -> RuntimeError:
     service = "Google" if provider == "gmail" else "Microsoft"
     code = "oauth_error"
+    description = ""
+    subtype = ""
     if isinstance(exc, urllib.error.HTTPError):
         try:
             payload = json.loads(exc.read().decode("utf-8", errors="replace"))
             code = str(payload.get("error") or code)
+            description = str(payload.get("error_description") or "")
+            subtype = str(payload.get("error_subtype") or "")
         except (ValueError, AttributeError, OSError):
             pass
     safe_code = "".join(character for character in code if character.isalnum() or character in {"_", "-"}) or "oauth_error"
+    safe_subtype = "".join(character for character in subtype if character.isalnum() or character in {"_", "-"})
     if safe_code == "invalid_grant":
-        guidance = "the refresh token is expired, revoked, malformed, or was issued to a different OAuth client"
+        # Google intentionally groups several credential lifecycle failures under
+        # invalid_grant. Preserve only its known, non-secret diagnostic values.
+        if safe_subtype == "invalid_rapt":
+            guidance = "Google requires the account to reauthenticate because of its session policy"
+        elif description.strip().lower() == "token has been expired or revoked.":
+            guidance = "Google reports that the refresh token has expired or been revoked"
+        else:
+            guidance = "the refresh token is expired, revoked, malformed, or was issued to a different OAuth client"
     elif safe_code in {"invalid_client", "unauthorized_client"}:
         guidance = "the OAuth client ID/secret is invalid or does not match the client that issued the refresh token"
     else:

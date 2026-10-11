@@ -156,6 +156,60 @@ class ClientAttachment(Base):
     created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
 
 
+class BudgetEstimate(Base):
+    __tablename__ = "budget_estimates"
+    id = Column(Integer, primary_key=True, index=True)
+    estimate_code = Column(String(40), unique=True, nullable=False, index=True)
+    client_id = Column(Integer, ForeignKey("clients.id"), nullable=True, index=True)
+    exhibition_id = Column(Integer, ForeignKey("exhibitions.id"), nullable=True, index=True)
+    event_name = Column(String(160), nullable=False)
+    city = Column(String(80), nullable=False)
+    venue = Column(String(180), nullable=True)
+    stall_size_sqm = Column(Numeric(10, 2), nullable=False)
+    open_sides = Column(Integer, nullable=False, default=1)
+    stall_type = Column(String(30), nullable=False)
+    event_start_date = Column(Date, nullable=True)
+    event_end_date = Column(Date, nullable=True)
+    installation_deadline = Column(DateTime, nullable=True)
+    client_budget = Column(Numeric(14, 2), nullable=True)
+    estimated_cost = Column(Numeric(14, 2), nullable=False)
+    recommended_selling_price = Column(Numeric(14, 2), nullable=False)
+    expected_gross_margin = Column(Numeric(6, 2), nullable=False)
+    budget_status = Column(String(40), nullable=False, default="Viable")
+    ai_provider = Column(String(30), nullable=True)
+    ai_summary = Column(Text, nullable=True)
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow, nullable=False)
+    client = relationship("Client")
+    exhibition_record = relationship("Exhibition")
+    creator = relationship("User")
+    items = relationship("BudgetEstimateItem", cascade="all, delete-orphan")
+    attachments = relationship("BudgetEstimateAttachment", cascade="all, delete-orphan")
+
+
+class BudgetEstimateItem(Base):
+    __tablename__ = "budget_estimate_items"
+    id = Column(Integer, primary_key=True, index=True)
+    estimate_id = Column(Integer, ForeignKey("budget_estimates.id"), nullable=False, index=True)
+    category = Column(String(80), nullable=False)
+    estimated_cost = Column(Numeric(14, 2), nullable=False)
+    notes = Column(Text, nullable=True)
+
+
+class BudgetEstimateAttachment(Base):
+    __tablename__ = "budget_estimate_attachments"
+    id = Column(Integer, primary_key=True, index=True)
+    estimate_id = Column(Integer, ForeignKey("budget_estimates.id"), nullable=False, index=True)
+    category = Column(String(40), nullable=False)
+    original_name = Column(String(255), nullable=False)
+    stored_name = Column(String(255), nullable=False, unique=True)
+    content_type = Column(String(120), nullable=False)
+    size_bytes = Column(Integer, nullable=False)
+    uploaded_by = Column(Integer, ForeignKey("users.id"), nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+
 class ClientQuotation(Base):
     __tablename__ = "client_quotations"
     id = Column(Integer, primary_key=True, index=True)
