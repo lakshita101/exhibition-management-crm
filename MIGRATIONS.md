@@ -23,7 +23,7 @@ python -m alembic -c alembic.ini upgrade head
 python -m alembic -c alembic.ini current
 ```
 
-The current revision must be `20260830_0001 (head)` before the API is started.
+The current revision must be `20260927_0005 (head)` before the API is started.
 
 ## Copy the current CRM database to PostgreSQL
 
