@@ -1,4 +1,4 @@
-# Globesctive CRM setup
+# exhibition - management -crm 
 
 These steps run the complete CRM locally on a new macOS, Linux, or Windows device. Local development uses a Vite proxy to connect the browser to the backend; production uses same-origin relative API routes behind a reverse proxy.
 
@@ -204,8 +204,8 @@ python -m uvicorn main:app --reload --host 127.0.0.1 --port 8000
 Keep this terminal open. On first startup, the application creates the SQLite database and required tables automatically. If the database is empty, it also creates this local administrator account:
 
 ```text
-Email: admin@example.com
-Password: admin123
+Email: 
+Password: 
 ```
 
 Change that password after the first login. Confirm the API is running at [http://localhost:8000/docs](http://localhost:8000/docs).
